@@ -206,10 +206,14 @@ export async function models(win, provider, key, url) {
     // AGENTS.md and page text alone take tens of thousands of tokens), batch
     // variants (no live replies), models about to be removed, and ones older than
     // half a year — newer generations replace them (the chosen model stays in the
-    // menu anyway, see kit-ai.uc.js).
+    // menu anyway, see kit-ai.uc.js). The age rule is for servers that describe
+    // their models, like OpenRouter, where "created" is the model's release. On a
+    // local server (Ollama, LM Studio) it is the day the model was downloaded:
+    // there every model stays.
     const halfYear = Date.now() / 1000 - 183 * 86400;
+    const described = m => m.tools !== undefined || m.context !== undefined;
     list = list
-      .filter(m => m.tools !== false && !(m.context < 128000) && !m.batch && !m.leaving && !(m.created && m.created < halfYear))
+      .filter(m => m.tools !== false && !(m.context < 128000) && !m.batch && !m.leaving && !(described(m) && m.created && m.created < halfYear))
       .sort((a, b) => b.created - a.created || a.id.localeCompare(b.id));
   }
   if (provider === "openai") {
@@ -879,7 +883,9 @@ export class CompatibleAgent extends AgentTurns {
         message.tool_calls = toolCalls.map(({ call, raw }) => ({
           id: call.id,
           type: "function",
-          function: { name: call.name, arguments: raw },
+          // arguments that aren't JSON (cut off, or malformed) must not go back
+          // as they came: a strict server then refuses every later request
+          function: { name: call.name, arguments: call.badInput ? "{}" : raw },
         }));
       }
       this.history.push(message);

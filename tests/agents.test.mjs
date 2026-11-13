@@ -452,6 +452,9 @@ function checkChat(body) {
     assert.equal(open.size, 0, `messages.${i}: tool calls without a tool message: ${[...open]}`);
     if (message.role === "assistant") {
       assert.ok(message.content || message.tool_calls?.length, `messages.${i}: empty assistant message`);
+      for (const call of message.tool_calls || []) {
+        assert.doesNotThrow(() => JSON.parse(call.function.arguments), `messages.${i}: tool call arguments are not JSON`);
+      }
       open = new Set((message.tool_calls || []).map(call => call.id));
     }
   });
@@ -497,6 +500,33 @@ await check("OpenAI-compatible: Stop mid-reply keeps the text, not a half-made t
   assert.deepEqual(agent.history.at(-1), { role: "assistant", content: "The page" });
   await agent.send("second");
   assert.deepEqual(fake.requests.map(r => r.rejected), [undefined, undefined]);
+});
+
+await check("OpenAI-compatible: broken tool arguments are answered, not sent back as they came", async () => {
+  const broken = { choices: [{ delta: { tool_calls: [{ index: 0, id: "call_1", function: { name: "get_page", arguments: '{"tab": 3' } }] } }] };
+  const { agent, fake, tool } = compatible([
+    { events: [broken, C.finish("tool_calls"), "[DONE]"] },
+    { events: [C.text("Fine."), C.finish("stop"), "[DONE]"] },
+  ]);
+  await agent.send("first");
+  assert.equal(tool.calls, 0, "a call with broken arguments ran");
+  assert.deepEqual(fake.requests.map(r => r.rejected), [undefined, undefined]);
+  assert.match(agent.history.find(m => m.role === "tool").content, /INVALID_JSON/);
+});
+
+await check("OpenAI-compatible: a local server keeps its models, however long ago they were downloaded", async () => {
+  const old = Math.floor(Date.now() / 1000) - 400 * 86400;
+  const list = async data => (await models({ fetch: async () => new Response(JSON.stringify({ data })) }, "compatible", "key", "http://server.test/v1")).map(m => m.id);
+  // Ollama, LM Studio: "created" is the day of the download
+  assert.deepEqual(await list([{ id: "qwen3:32b", created: old }, { id: "llama4", created: old }]), ["llama4", "qwen3:32b"]);
+  // OpenRouter describes its models: there an old one has been replaced by newer
+  assert.deepEqual(
+    await list([
+      { id: "old/model", created: old, context_length: 200000, supported_parameters: ["tools"] },
+      { id: "new/model", created: old + 390 * 86400, context_length: 200000, supported_parameters: ["tools"] },
+    ]),
+    ["new/model"]
+  );
 });
 
 // ---------------------------------------------------------------- a busy provider
