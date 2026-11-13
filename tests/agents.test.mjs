@@ -529,6 +529,19 @@ await check("OpenAI-compatible: a local server keeps its models, however long ag
   );
 });
 
+await check("a reopened chat goes on with the model picked in the panel", async () => {
+  for (const make of [
+    saved => new AnthropicAgent({ win: {}, model: "claude-opus-5-5", saved }),
+    saved => new OpenAIAgent({ win: {}, model: "gpt-new", saved }),
+    saved => new CompatibleAgent({ win: {}, model: "local-new", saved }),
+  ]) {
+    const agent = make({ model: "model-of-last-month", history: [{ role: "user", content: [{ type: "text", text: "hello" }] }] });
+    assert.notEqual(agent.model, "model-of-last-month");
+    assert.equal(agent.history.length, 1);
+  }
+  assert.equal(new CompatibleAgent({ win: {}, saved: { model: "saved-model" } }).model, "saved-model", "nothing picked: the chat's own");
+});
+
 // ---------------------------------------------------------------- a busy provider
 
 const busy = { status: 529, error: "Overloaded" };

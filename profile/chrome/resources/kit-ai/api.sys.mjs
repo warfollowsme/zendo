@@ -254,7 +254,7 @@ export class AnthropicAgent extends AgentTurns {
     this.tools = tools;
     this.callTool = callTool;
     this.ui = ui;
-    this.model = saved?.model || model || API_PROVIDERS.anthropic.defaultModel;
+    this.model = model || saved?.model || API_PROVIDERS.anthropic.defaultModel; // the one picked in the panel, also for a reopened chat
     this.effort = effort;
     this.history = saved?.history || [];
   }
@@ -641,7 +641,7 @@ export class CompatibleAgent extends AgentTurns {
     this.tools = tools;
     this.callTool = callTool;
     this.ui = ui;
-    this.model = saved?.model || model;
+    this.model = model || saved?.model;
     this.effort = effort;
     this.history = saved?.history || [];
   }

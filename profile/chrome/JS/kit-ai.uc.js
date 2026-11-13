@@ -2275,7 +2275,11 @@ After editing run bin/check, then commit: in the base git add … && git commit 
         Services.prefs.setStringPref(PREF_PROVIDER, chat.provider);
       }
       this.resumeId = chat.claudeSessionId || null;
-      this.savedAgent = chat.agent || null;
+      // The stored history is in its provider's own format: another one can't
+      // take it (every request would fail). The text above stays; the model
+      // starts without it and is told so.
+      const foreign = !!chat.agent && !!chat.provider && chat.provider !== this.provider;
+      this.savedAgent = foreign ? null : chat.agent || null;
       this.log.replaceChildren();
       this.replaying = true;
       for (const entry of chat.transcript) {
@@ -2297,7 +2301,14 @@ After editing run bin/check, then commit: in the base git add … && git commit 
       this.replaying = false;
       // hints shown on open are not written to the chat history
       if (chat.provider && !this.accounts[chat.provider]) {
-        this.log.append(el("div", "kit-ai-note", `This chat was with ${PROVIDERS[chat.provider]?.name || chat.provider}, which is not connected now.`));
+        this.log.append(
+          el(
+            "div",
+            "kit-ai-note",
+            `This chat was with ${PROVIDERS[chat.provider]?.name || chat.provider}, which is not connected now.` +
+              (foreign ? ` ${PROVIDERS[this.provider]?.name || "The assistant"} continues without what was said above.` : "")
+          )
+        );
       }
       if (note) {
         this.log.append(el("div", "kit-ai-note", note));

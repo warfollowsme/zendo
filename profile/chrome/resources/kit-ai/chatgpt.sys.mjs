@@ -703,7 +703,7 @@ export class ChatGPTAgent extends AgentTurns {
     this.tools = tools;
     this.callTool = callTool;
     this.ui = ui;
-    this.model = saved?.model || model;
+    this.model = model || saved?.model; // the one picked in the panel, also for a reopened chat
     this.effort = effort;
     this.history = saved?.history || [];
     this.sessionId = saved?.sessionId || Services.uuid.generateUUID().toString().slice(1, -1);
