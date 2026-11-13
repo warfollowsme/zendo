@@ -34,7 +34,8 @@ function deferred() {
 }
 
 // replies: what each request gets, in order — { events, hang } (a stream of
-// events; hang keeps it open until the request is aborted) or { status, error }.
+// events; hang keeps it open until the request is aborted), { status, error,
+// headers } or { offline } (no answer at all).
 // check(body) throws when the provider would reject the request.
 function server(format, replies, check) {
   const requests = [];
@@ -57,8 +58,11 @@ function server(format, replies, check) {
     }
     const reply = replies.shift();
     assert.ok(reply, `unexpected request #${requests.length}: a loop that should have ended is still running`);
+    if (reply.offline) {
+      throw new TypeError("NetworkError when attempting to fetch resource.");
+    }
     if (reply.status) {
-      return new Response(JSON.stringify({ error: { message: reply.error } }), { status: reply.status });
+      return new Response(JSON.stringify({ error: { message: reply.error } }), { status: reply.status, headers: reply.headers });
     }
     const encoder = new TextEncoder();
     const stream = new ReadableStream({
@@ -451,6 +455,62 @@ await check("OpenAI-compatible: Stop mid-reply keeps the text, not a half-made t
   await agent.send("second");
   assert.deepEqual(fake.requests.map(r => r.rejected), [undefined, undefined]);
 });
+
+// ---------------------------------------------------------------- a busy provider
+
+const busy = { status: 529, error: "Overloaded" };
+for (const [name, make, fine] of [
+  ["Anthropic", anthropic, () => anthropicText("Fine.")],
+  ["OpenAI", openai, () => ({ events: [...R.message("Fine."), R.completed] })],
+  ["OpenAI-compatible", compatible, () => ({ events: [C.text("Fine."), C.finish("stop"), "[DONE]"] })],
+]) {
+  await check(`${name}: a busy provider or a dropped connection is asked again`, async () => {
+    const { agent, fake, seen } = make([busy, { offline: true }, fine()]);
+    agent.retryDelays = [1, 1];
+    await agent.send("first");
+    assert.equal(fake.requests.length, 3);
+    assert.ok(seen.some(s => /trying again/.test(s)), "the wait is shown");
+    assert.ok(JSON.stringify(agent.history).includes("Fine."));
+  });
+
+  await check(`${name}: it gives up after the third failure, with the provider's words`, async () => {
+    const { agent, fake } = make([busy, busy, busy]);
+    agent.retryDelays = [1, 1];
+    await assert.rejects(agent.send("first"), /529.*Overloaded/s);
+    assert.equal(fake.requests.length, 3);
+  });
+
+  await check(`${name}: a rate limit is waited out only when the provider says it is short`, async () => {
+    const soon = make([{ status: 429, error: "Slow down", headers: { "retry-after": "1" } }, fine()]);
+    soon.agent.retryDelays = [1, 1];
+    await soon.agent.send("first");
+    assert.equal(soon.fake.requests.length, 2);
+
+    for (const headers of [undefined, { "retry-after": "3600" }]) {
+      const later = make([{ status: 429, error: "Usage limit reached", headers }]);
+      later.agent.retryDelays = [1, 1];
+      await assert.rejects(later.agent.send("first"), /limit/i);
+      assert.equal(later.fake.requests.length, 1, "asked again although the limit lasts");
+    }
+  });
+
+  await check(`${name}: an error that asking again can't fix is not repeated`, async () => {
+    const { agent, fake } = make([{ status: 404, error: "No such model" }]);
+    agent.retryDelays = [1, 1];
+    await assert.rejects(agent.send("first"), /404/);
+    assert.equal(fake.requests.length, 1);
+  });
+
+  await check(`${name}: Stop ends the wait for another try`, async () => {
+    const { agent, fake, seen } = make([busy]);
+    agent.retryDelays = [60000, 60000];
+    const first = agent.send("first");
+    await until(() => seen.some(s => /trying again/.test(s)));
+    agent.stop();
+    await first; // returns at once, not in a minute
+    assert.equal(fake.requests.length, 1);
+  });
+}
 
 // ---------------------------------------------------------------- every agent
 

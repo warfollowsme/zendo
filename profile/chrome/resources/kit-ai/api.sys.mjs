@@ -402,7 +402,7 @@ export class AnthropicAgent extends AgentTurns {
   async respond(turn, retries = 0) {
     let response;
     try {
-      response = await this.request(turn);
+      response = await this.fetchRetry(turn, () => this.request(turn));
     } catch (e) {
       if (this.over(turn)) {
         return [];
@@ -687,7 +687,7 @@ export class CompatibleAgent extends AgentTurns {
   async respond(turn) {
     let response;
     try {
-      response = await this.request(turn);
+      response = await this.fetchRetry(turn, () => this.request(turn));
       if (response.status === 400 && this.effort) {
         // a model without reasoning may not accept reasoning_effort — retry without it
         const message = await errorText(response.clone());

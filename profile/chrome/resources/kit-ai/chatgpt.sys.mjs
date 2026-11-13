@@ -601,6 +601,68 @@ export class AgentTurns {
     this.turn = null;
     turn?.abort.abort();
   }
+
+  // A request to the model, sent again when the provider is busy or the
+  // network drops — a long task shouldn't end on step 30 because of one
+  // "overloaded". request() makes the request anew each time.
+  //   - no answer at all, 408, 5xx, 529: again after 2, then 6 seconds;
+  //   - 429: only when the provider says when to come back (Retry-After) and
+  //     that is soon; a limit that lasts minutes or hours is reported at once.
+  // Stop ends the waiting. A reply that breaks off midway is not repeated:
+  // part of it is already on screen.
+  retryDelays = [2000, 6000];
+
+  async fetchRetry(turn, request) {
+    for (let attempt = 0; ; attempt++) {
+      let response = null;
+      let failure = null;
+      try {
+        response = await request();
+      } catch (e) {
+        failure = e;
+      }
+      if (this.over(turn)) {
+        if (failure) {
+          throw failure;
+        }
+        return response;
+      }
+      let wait = this.retryDelays[attempt];
+      if (response) {
+        const after = Number(response.headers.get("retry-after"));
+        if (response.status === 429) {
+          wait = after > 0 && after <= 30 ? after * 1000 : undefined;
+        } else if (![408, 500, 502, 503, 504, 529].includes(response.status)) {
+          return response;
+        } else if (wait !== undefined && after > 0 && after <= 30) {
+          wait = after * 1000;
+        }
+      }
+      if (wait === undefined || attempt >= this.retryDelays.length) {
+        if (failure) {
+          throw failure;
+        }
+        return response;
+      }
+      response?.body?.cancel().catch(() => {}); // this answer won't be read
+      this.ui.status(`${response ? `busy (${response.status})` : "no connection"} — trying again in ${Math.ceil(wait / 1000)} s…`);
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, wait);
+        turn.abort.signal.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(timer);
+            resolve();
+          },
+          { once: true }
+        );
+      });
+      if (this.over(turn)) {
+        throw new Error("Stopped");
+      }
+      this.ui.status(this.model);
+    }
+  }
 }
 
 // Loop: request to the model → tool calls → their results back → …
@@ -728,7 +790,7 @@ export class ChatGPTAgent extends AgentTurns {
   async respond(turn) {
     let response;
     try {
-      response = await this.request(turn);
+      response = await this.fetchRetry(turn, () => this.request(turn));
       if (response.status === 401) {
         response = await this.request(turn, true);
       }
