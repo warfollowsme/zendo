@@ -19,6 +19,7 @@ const FALLBACK_MODELS = /^claude-(fable-5-1|opus-5-5|opus-5|sonnet-5-5)$/;
 // models are asked to drop the blocks that no longer fit instead (see request).
 const BOUND_THINKING = /^claude-(fable|mythos|opus|sonnet|haiku)-5(-|$)/;
 const BINDING_BETA = "thinking-binding-controls-2026-08-01";
+const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
 
 // OpenAI-compatible: one server at a time, its address in kit.ai.compatible-url.
 const PREF_COMPATIBLE_URL = "kit.ai.compatible-url";
@@ -183,6 +184,15 @@ export async function models(win, provider, key, url) {
     context: m.context_length,
     batch: /batch/i.test(`${m.id} ${m.name || ""}`),
     leaving: !!m.expiration_date,
+    // What the model takes, when the server tells (the Anthropic API does, in
+    // "capabilities"): the request is built from this — see AnthropicAgent.request.
+    //   efforts  — the effort levels it accepts ([] — none), undefined — not told;
+    //   thinking — "adaptive", "enabled" (needs a token budget) or "" — none.
+    efforts: m.capabilities?.effort && EFFORT_LEVELS.filter(level => m.capabilities.effort[level]?.supported),
+    thinking:
+      m.capabilities?.thinking &&
+      (m.capabilities.thinking.types?.adaptive?.supported ? "adaptive" : m.capabilities.thinking.types?.enabled?.supported ? "enabled" : ""),
+    maxTokens: m.max_tokens,
   }));
   if (provider === "compatible") {
     // Hide what can't work as the assistant, when the server tells (OpenRouter does):
@@ -351,9 +361,11 @@ export class AnthropicAgent extends AgentTurns {
   }
 
   async request(turn) {
+    // what this model takes, from the list of models ({} — not known: as before)
+    const takes = cachedModels.anthropic?.find(m => m.id === this.model) || {};
     const body = {
       model: this.model,
-      max_tokens: 64000,
+      max_tokens: Math.min(64000, takes.maxTokens || 64000),
       stream: true,
       system: [{ type: "text", text: this.instructions, cache_control: { type: "ephemeral" } }],
       tools: this.tools.map(t => ({
@@ -365,7 +377,10 @@ export class AnthropicAgent extends AgentTurns {
       messages: this.history,
       cache_control: { type: "ephemeral" },
     };
-    if (this.effort) {
+    // An effort level the model doesn't take is a 400 on every request: older
+    // models take fewer levels (no "xhigh" before Opus 4.7) or none at all
+    // (Haiku 4.5, Sonnet 4.5). Then the model's own default is used.
+    if (this.effort && (!takes.efforts || takes.efforts.includes(this.effort))) {
       body.output_config = { effort: this.effort };
     }
     const requestHeaders = headers("anthropic", await apiKey("anthropic"));
@@ -380,9 +395,15 @@ export class AnthropicAgent extends AgentTurns {
     // Thinking blocks that no longer fit this conversation (see BOUND_THINKING)
     // are dropped by the API instead of failing the request. "adaptive" is what
     // these models do without the field as well.
-    if (BOUND_THINKING.test(this.model) && !this.plainThinking) {
-      body.thinking = { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } };
-      betas.push(BINDING_BETA);
+    if (BOUND_THINKING.test(this.model)) {
+      if (!this.plainThinking) {
+        body.thinking = { type: "adaptive", block_binding: { prefix_mismatch_behavior: "drop_block" } };
+        betas.push(BINDING_BETA);
+      }
+    } else if (takes.thinking === "adaptive") {
+      // Opus 4.8, 4.7, 4.6 and Sonnet 4.6 think only when asked to: without
+      // this they answered straight away, noticeably worse on anything hard
+      body.thinking = { type: "adaptive" };
     }
     if (betas.length) {
       requestHeaders["anthropic-beta"] = betas.join(",");

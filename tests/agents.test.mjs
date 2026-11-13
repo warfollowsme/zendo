@@ -22,7 +22,7 @@ globalThis.Services = {
   uuid: { generateUUID: () => ({ toString: () => "{00000000-0000-0000-0000-000000000000}" }) },
 };
 
-const { AnthropicAgent, OpenAIAgent, CompatibleAgent } = await import("../profile/chrome/resources/kit-ai/api.sys.mjs");
+const { AnthropicAgent, OpenAIAgent, CompatibleAgent, models } = await import("../profile/chrome/resources/kit-ai/api.sys.mjs");
 
 // ---------------------------------------------------------------- scripted server
 
@@ -327,6 +327,49 @@ await check("Anthropic: after a fallback, the declined attempt's thinking and ca
   await agent.send("first");
   assert.equal(tool.calls, 0);
   assert.deepEqual(agent.history.at(-1).content.map(b => b.type), ["fallback", "text"]);
+});
+
+await check("Anthropic: the request asks a model only for what it takes", async () => {
+  // the list of models as the API gives it, with what each one supports
+  const yes = { supported: true };
+  const no = { supported: false };
+  const effort = levels => ({ supported: levels.length > 0, ...Object.fromEntries(["low", "medium", "high", "xhigh", "max"].map(l => [l, levels.includes(l) ? yes : no])) });
+  const thinking = type => ({ supported: !!type, types: { adaptive: type === "adaptive" ? yes : no, enabled: type === "enabled" ? yes : no } });
+  const list = {
+    data: [
+      { id: "claude-opus-5-5", max_tokens: 128000, capabilities: { effort: effort(["low", "medium", "high", "xhigh", "max"]), thinking: thinking("adaptive") } },
+      { id: "claude-opus-4-8", max_tokens: 128000, capabilities: { effort: effort(["low", "medium", "high", "xhigh", "max"]), thinking: thinking("adaptive") } },
+      { id: "claude-sonnet-4-6", max_tokens: 128000, capabilities: { effort: effort(["low", "medium", "high", "max"]), thinking: thinking("adaptive") } },
+      { id: "claude-haiku-4-5", max_tokens: 32000, capabilities: { effort: effort([]), thinking: thinking("enabled") } },
+    ],
+  };
+  const listed = await models({ fetch: async () => new Response(JSON.stringify(list)) }, "anthropic");
+  assert.deepEqual(listed.find(m => m.id === "claude-sonnet-4-6").efforts, ["low", "medium", "high", "max"]);
+  assert.deepEqual(listed.find(m => m.id === "claude-haiku-4-5").efforts, []);
+
+  const body = async (model, effort) => {
+    const { agent, fake } = anthropic([anthropicText("Fine.")], { model, effort });
+    await agent.send("first");
+    return fake.requests[0].body;
+  };
+  // a level the model has
+  assert.deepEqual((await body("claude-opus-4-8", "xhigh")).output_config, { effort: "xhigh" });
+  // "xhigh" came with Opus 4.7; Haiku 4.5 has no effort at all: sending it is a 400
+  assert.equal((await body("claude-sonnet-4-6", "xhigh")).output_config, undefined);
+  assert.deepEqual((await body("claude-sonnet-4-6", "max")).output_config, { effort: "max" });
+  assert.equal((await body("claude-haiku-4-5", "high")).output_config, undefined);
+  // these think only when asked to
+  assert.deepEqual((await body("claude-opus-4-8")).thinking, { type: "adaptive" });
+  assert.deepEqual((await body("claude-sonnet-4-6")).thinking, { type: "adaptive" });
+  // adaptive is not for this one, and a budget is not ours to pick: as before, none
+  assert.equal((await body("claude-haiku-4-5")).thinking, undefined);
+  // Claude 5: as before
+  assert.equal((await body("claude-opus-5-5")).thinking.block_binding.prefix_mismatch_behavior, "drop_block");
+  // the reply may not be longer than the model can make it
+  assert.equal((await body("claude-haiku-4-5")).max_tokens, 32000);
+  assert.equal((await body("claude-opus-4-8")).max_tokens, 64000);
+  // a model the list doesn't know: nothing is assumed
+  assert.deepEqual((await body("claude-some-future-model", "high")).output_config, { effort: "high" });
 });
 
 // ---------------------------------------------------------------- OpenAI (Responses API)

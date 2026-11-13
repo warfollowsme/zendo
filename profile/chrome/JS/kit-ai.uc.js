@@ -1766,6 +1766,13 @@ After editing run bin/check, then commit: in the base git add … && git commit 
       return provider ? Services.prefs.getStringPref(EFFORT_PREF[provider], "") : "";
     }
 
+    // The effort levels the chosen model takes: the list of models says, when
+    // the provider tells (Anthropic does); otherwise the provider's usual ones.
+    efforts(provider = this.provider) {
+      const id = this.modelId(provider) || this.defaultModel(provider);
+      return this.modelLists[provider]?.find(m => m.id === id)?.efforts ?? EFFORTS[provider] ?? [];
+    }
+
     // The "default" model: for Claude Code — as in its settings, for ChatGPT and
     // OpenAI — the first in the list, for Anthropic — claude-opus-5-5.
     defaultModel(provider) {
@@ -1802,7 +1809,9 @@ After editing run bin/check, then commit: in the base git add … && git commit 
         return;
       }
       this.modelButton.replaceChildren(this.icon(PROVIDERS[p].icon), el("span", null, this.modelName(p)));
-      this.effortButton.textContent = this.effort(p) || "Default";
+      // a level the chosen model doesn't take isn't sent (AnthropicAgent.request): don't show it as set
+      const effort = this.effort(p);
+      this.effortButton.textContent = (this.efforts(p).includes(effort) && effort) || "Default";
     }
 
     openModelMenu() {
@@ -1914,8 +1923,9 @@ After editing run bin/check, then commit: in the base git add … && git commit 
         return;
       }
       const popup = this.menu("kit-ai-effort-menu");
-      this.menuItem(popup, "Reasoning effort", null, { disabled: true });
-      for (const value of ["", ...EFFORTS[this.provider]]) {
+      const levels = this.efforts();
+      this.menuItem(popup, levels.length ? "Reasoning effort" : "This model has no effort setting", null, { disabled: true });
+      for (const value of ["", ...levels]) {
         this.menuItem(popup, value || "Default", () => this.selectEffort(value));
       }
       popup.openPopup(this.effortButton, "before_end");
