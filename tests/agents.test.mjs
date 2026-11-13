@@ -308,7 +308,7 @@ await check("Anthropic: thinking bound to another conversation is dropped, not f
   const older = anthropic([anthropicText("Fine.")], { model: "claude-opus-4-8" });
   await older.agent.send("first");
   assert.equal(older.fake.requests[0].body.thinking, undefined);
-  assert.equal(older.fake.requests[0].headers["anthropic-beta"], undefined);
+  assert.doesNotMatch(older.fake.requests[0].headers["anthropic-beta"] ?? "", /thinking-binding-controls|server-side-fallback/);
 });
 
 await check("Anthropic: after a fallback, the declined attempt's thinking and calls are not echoed or run", async () => {
@@ -554,6 +554,63 @@ for (const [name, make, fine] of [
     assert.equal(fake.requests.length, 1);
   });
 }
+
+// ---------------------------------------------------------------- a long chat
+
+const picture = n => "A".repeat(n); // stands for base64
+for (const [name, make, toolReply, fine, count] of [
+  [
+    "Anthropic",
+    anthropic,
+    i => anthropicTool(`toolu_${i}`),
+    () => anthropicText("Fine."),
+    body => JSON.stringify(body.messages).split('"type":"image"').length - 1,
+  ],
+  [
+    "OpenAI",
+    openai,
+    i => ({ events: [R.call(`call_${i}`), R.completed] }),
+    () => ({ events: [...R.message("Fine."), R.completed] }),
+    body => JSON.stringify(body.input).split('"type":"input_image"').length - 1,
+  ],
+  [
+    "OpenAI-compatible",
+    compatible,
+    i => ({ events: [C.call(`call_${i}`), C.finish("tool_calls"), "[DONE]"] }),
+    () => ({ events: [C.text("Fine."), C.finish("stop"), "[DONE]"] }),
+    body => JSON.stringify(body.messages).split('"type":"image_url"').length - 1,
+  ],
+]) {
+  await check(`${name}: old screenshots give way to a line of text, the latest stay`, async () => {
+    const steps = 12;
+    const { agent, fake } = make([...Array.from({ length: steps }, (_, i) => toolReply(i)), fine()]);
+    agent.imageLimit = 5000; // room for five screenshots of 1000
+    agent.callTool = async () => [{ type: "text", text: "a screenshot" }, { type: "image", mimeType: "image/jpeg", data: picture(1000) }];
+    await agent.send("take a dozen screenshots");
+    assert.deepEqual(fake.requests.map(r => r.rejected).filter(Boolean), []);
+    const counts = fake.requests.map(r => count(r.body));
+    assert.ok(Math.max(...counts) <= 6, `a request carried ${Math.max(...counts)} screenshots`);
+    assert.ok(counts.at(-1) >= 2, "the latest screenshots were dropped too");
+    const last = JSON.stringify(fake.requests.at(-1).body);
+    assert.ok(last.includes("an earlier screenshot"), "nothing tells the model a screenshot was there");
+    // dropped oldest first: the newest is still a picture
+    assert.ok(JSON.stringify(agent.history.at(-2) ?? "").includes(picture(1000)) || JSON.stringify(agent.history.slice(-3)).includes(picture(1000)));
+  });
+}
+
+await check("Anthropic: in a long chat the API sets old tool results aside", async () => {
+  const { agent, fake } = anthropic([anthropicText("Fine.")]);
+  await agent.send("first");
+  assert.deepEqual(fake.requests[0].body.context_management, { edits: [{ type: "clear_tool_uses_20250919" }] });
+  assert.match(fake.requests[0].headers["anthropic-beta"], /context-management-2025-06-27/);
+  // a server that doesn't do that is asked once more without it, and not again
+  const plain = anthropic([{ status: 400, error: "context_management: Extra inputs are not permitted" }, anthropicText("Fine."), anthropicText("Again.")]);
+  await plain.agent.send("first");
+  await plain.agent.send("second");
+  assert.equal(plain.fake.requests.length, 3);
+  assert.equal(plain.fake.requests[1].body.context_management, undefined);
+  assert.equal(plain.fake.requests[2].body.context_management, undefined);
+});
 
 // ---------------------------------------------------------------- every agent
 

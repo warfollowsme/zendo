@@ -5,7 +5,7 @@
 // The key is stored encrypted in the password manager (about:logins → chrome://kit-ai, "API").
 // Requests go directly to the provider and are billed at API rates, not by subscription.
 
-import { AgentTurns, ChatGPTAgent } from "chrome://userchrome/content/kit-ai/chatgpt.sys.mjs";
+import { AgentTurns, ChatGPTAgent, IMAGE_GONE, trimImages } from "chrome://userchrome/content/kit-ai/chatgpt.sys.mjs";
 
 const LOGIN_ORIGIN = "chrome://kit-ai";
 const LOGIN_REALM = "API";
@@ -20,6 +20,11 @@ const FALLBACK_MODELS = /^claude-(fable-5-1|opus-5-5|opus-5|sonnet-5-5)$/;
 const BOUND_THINKING = /^claude-(fable|mythos|opus|sonnet|haiku)-5(-|$)/;
 const BINDING_BETA = "thinking-binding-controls-2026-08-01";
 const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max"];
+// In a long chat the API itself sets aside old tool results (page texts, file
+// contents, screenshots) once the conversation is large, keeping the latest: the
+// model sees a shorter conversation, and a longer chat fits. Our own copy of
+// the history stays whole.
+const EDITING_BETA = "context-management-2025-06-27";
 
 // OpenAI-compatible: one server at a time, its address in kit.ai.compatible-url.
 const PREF_COMPATIBLE_URL = "kit.ai.compatible-url";
@@ -193,6 +198,7 @@ export async function models(win, provider, key, url) {
       m.capabilities?.thinking &&
       (m.capabilities.thinking.types?.adaptive?.supported ? "adaptive" : m.capabilities.thinking.types?.enabled?.supported ? "enabled" : ""),
     maxTokens: m.max_tokens,
+    editing: m.capabilities?.context_management?.clear_tool_uses_20250919?.supported,
   }));
   if (provider === "compatible") {
     // Hide what can't work as the assistant, when the server tells (OpenRouter does):
@@ -405,6 +411,12 @@ export class AnthropicAgent extends AgentTurns {
       // this they answered straight away, noticeably worse on anything hard
       body.thinking = { type: "adaptive" };
     }
+    // old tool results are set aside by the API (see EDITING_BETA), unless the
+    // model is known not to do that or the server has refused it
+    if (takes.editing !== false && !this.plainContext) {
+      body.context_management = { edits: [{ type: "clear_tool_uses_20250919" }] };
+      betas.push(EDITING_BETA);
+    }
     if (betas.length) {
       requestHeaders["anthropic-beta"] = betas.join(",");
     }
@@ -420,7 +432,25 @@ export class AnthropicAgent extends AgentTurns {
   // One model reply. Response blocks (text, thinking, calls) are collected as they
   // arrive and go into the history when the reply is complete — thinking must be
   // sent back unchanged, and never half of it.
+  // The tool screenshots in the history, oldest first (see trimImages).
+  toolImages() {
+    const images = [];
+    for (const message of this.history) {
+      for (const block of Array.isArray(message.content) ? message.content : []) {
+        if (block.type === "tool_result" && Array.isArray(block.content)) {
+          block.content.forEach((part, i) => {
+            if (part.type === "image" && part.source?.data) {
+              images.push({ size: part.source.data.length, drop: () => (block.content[i] = { type: "text", text: IMAGE_GONE }) });
+            }
+          });
+        }
+      }
+    }
+    return images;
+  }
+
   async respond(turn, retries = 0) {
+    trimImages(this.toolImages(), this.imageLimit);
     let response;
     try {
       response = await this.fetchRetry(turn, () => this.request(turn));
@@ -436,6 +466,11 @@ export class AnthropicAgent extends AgentTurns {
         // a server that doesn't know the thinking controls: go on without them
         if (!this.plainThinking && /block_binding|thinking-binding-controls/i.test(message)) {
           this.plainThinking = true;
+          return this.respond(turn, retries + 1);
+        }
+        // …or can't set old tool results aside
+        if (!this.plainContext && /context[_-]management|clear_tool_uses/i.test(message)) {
+          this.plainContext = true;
           return this.respond(turn, retries + 1);
         }
         // thinking blocks it won't take back (another conversation, a damaged
@@ -592,6 +627,8 @@ export class AnthropicAgent extends AgentTurns {
 // DeepSeek, Groq, Ollama, LM Studio…: model reply (stream) → tool calls → a
 // "tool" message for each → … Same interface as ChatGPTAgent. The model must
 // support tools (function calling): the assistant does everything through them.
+const TOOL_IMAGES = "Images returned by the tools above:"; // opens the user message that carries them
+
 export class CompatibleAgent extends AgentTurns {
   constructor({ win, instructions, tools, callTool, ui, model, effort, saved }) {
     super();
@@ -649,7 +686,7 @@ export class CompatibleAgent extends AgentTurns {
         this.history.push(message);
       }
       if (images.length) {
-        this.history.push({ role: "user", content: [{ type: "text", text: "Images returned by the tools above:" }, ...images] });
+        this.history.push({ role: "user", content: [{ type: "text", text: TOOL_IMAGES }, ...images] });
       }
     }
     throw new Error(`Too many steps in a row (${MAX_STEPS}) — stopped`);
@@ -704,8 +741,25 @@ export class CompatibleAgent extends AgentTurns {
     });
   }
 
+  // The tool screenshots in the history, oldest first (see trimImages). The
+  // user's own attached images are not among them.
+  toolImages() {
+    const images = [];
+    for (const message of this.history) {
+      if (message.role === "user" && Array.isArray(message.content) && message.content[0]?.text === TOOL_IMAGES) {
+        message.content.forEach((part, i) => {
+          if (part.type === "image_url") {
+            images.push({ size: part.image_url.url.length, drop: () => (message.content[i] = { type: "text", text: IMAGE_GONE }) });
+          }
+        });
+      }
+    }
+    return images;
+  }
+
   // One model reply: text and tool calls arrive in pieces (deltas) and are put together.
   async respond(turn) {
+    trimImages(this.toolImages(), this.imageLimit);
     let response;
     try {
       response = await this.fetchRetry(turn, () => this.request(turn));

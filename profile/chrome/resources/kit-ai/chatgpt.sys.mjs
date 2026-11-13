@@ -569,6 +569,29 @@ export async function callRepoTool(repo, name, args, { approved = false, signal 
 
 // ---------------------------------------------------------------- agent
 
+// Screenshots are by far the heaviest thing in a chat: each goes back to the
+// model with every later request, and into the chat's file. Past this weight
+// (characters of base64) the oldest ones are replaced by a line of text, down
+// to half of it, so that it doesn't happen on every step. Without a bound a
+// long chat ends for good at the provider's request size limit.
+export const IMAGE_LIMIT = 8 * 1024 * 1024;
+export const IMAGE_GONE = "(an earlier screenshot: removed to keep the conversation small — take a new one if needed)";
+
+// images — [{ size, drop() }], oldest first: the tool screenshots in a history.
+export function trimImages(images, limit = IMAGE_LIMIT) {
+  let total = images.reduce((sum, image) => sum + image.size, 0);
+  if (total <= limit) {
+    return;
+  }
+  for (const image of images) {
+    if (total <= limit / 2) {
+      break;
+    }
+    total -= image.size;
+    image.drop();
+  }
+}
+
 // One turn of an agent is one send(), and Stop ends it for good. Whatever the
 // turn was waiting for — the model's reply, a tool that takes a minute — it
 // finds itself over when that returns and leaves the history alone. (Stop used
@@ -786,8 +809,24 @@ export class ChatGPTAgent extends AgentTurns {
     });
   }
 
+  // The tool screenshots in the history, oldest first (see trimImages).
+  toolImages() {
+    const images = [];
+    for (const item of this.history) {
+      if (item.type === "function_call_output" && Array.isArray(item.output)) {
+        item.output.forEach((part, i) => {
+          if (part.type === "input_image") {
+            images.push({ size: part.image_url.length, drop: () => (item.output[i] = { type: "input_text", text: IMAGE_GONE }) });
+          }
+        });
+      }
+    }
+    return images;
+  }
+
   // One model reply. Returns tool calls (empty — the turn is over).
   async respond(turn) {
+    trimImages(this.toolImages(), this.imageLimit);
     let response;
     try {
       response = await this.fetchRetry(turn, () => this.request(turn));
