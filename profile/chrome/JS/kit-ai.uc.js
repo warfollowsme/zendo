@@ -586,6 +586,9 @@ After editing run bin/check, then commit: in the base git add … && git commit 
   // the time and the #fragment): the tab is selected instead of opening a
   // duplicate, and a video link with a time (YouTube ?t=1h2m3s, &t=3723)
   // just seeks the player there.
+  // Sites where ?t= (or #t=) in a link is a position in a video.
+  const VIDEO_HOSTS = /(^|\.)(youtube\.com|youtu\.be|vimeo\.com|twitch\.tv|dailymotion\.com)$/;
+
   function linkPage(url) {
     try {
       const u = new URL(url);
@@ -596,7 +599,9 @@ After editing run bin/check, then commit: in the base git add … && git commit 
       if (/(^|\.)youtube\.com$/.test(u.hostname) && u.pathname === "/watch") {
         return "https://www.youtube.com/watch?v=" + u.searchParams.get("v");
       }
-      u.searchParams.delete("t");
+      if (VIDEO_HOSTS.test(u.hostname)) {
+        u.searchParams.delete("t"); // elsewhere t is part of the address: a forum topic, a search
+      }
       return u.href;
     } catch {
       return url;
@@ -607,6 +612,9 @@ After editing run bin/check, then commit: in the base git add … && git commit 
     let t;
     try {
       const u = new URL(url);
+      if (!VIDEO_HOSTS.test(u.hostname)) {
+        return null;
+      }
       t = u.searchParams.get("t") ?? new URLSearchParams(u.hash.slice(1)).get("t");
     } catch {
       return null;
@@ -1231,9 +1239,17 @@ After editing run bin/check, then commit: in the base git add … && git commit 
         this.finishVoice();
         return;
       }
+      // A second press before the first has started — the microphone prompt is
+      // still up, or the key repeats — would start another recording that
+      // nothing could stop any more.
+      if (this.voiceStarting) {
+        return;
+      }
+      this.voiceStarting = true;
       const voice = ChromeUtils.importESModule(VOICE_URL);
-      const problem = await voice.missing(KitAI.findRepo());
+      const problem = await voice.missing(KitAI.findRepo()).catch(e => e.message || String(e));
       if (problem) {
+        this.voiceStarting = false;
         this.error(problem);
         return;
       }
@@ -1251,6 +1267,8 @@ After editing run bin/check, then commit: in the base git add … && git commit 
             : `Could not start recording: ${e.message}`
         );
         return;
+      } finally {
+        this.voiceStarting = false;
       }
       this.setVoice("recording");
       this.voiceEscape = e => {
