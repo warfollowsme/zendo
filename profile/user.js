@@ -60,3 +60,14 @@ user_pref("browser.link.open_newwindow.restriction", 0);
 // Zen itself opened links from pinned tabs to another site in Glance
 // (default true). Preview only via the "Open Link in Glance" menu item.
 user_pref("zen.glance.open-essential-external-links", false);
+
+// ---- IPFS links (JS/kit-ipfs.sys.mjs) ----
+
+// ipfs:// and ipns:// links open through the gateway set by kit-ipfs.sys.mjs,
+// without the "Open this link with…?" dialog (default false: the dialog is
+// shown for the address bar too).
+user_pref("network.protocol-handler.external.ipfs", true);
+user_pref("network.protocol-handler.external.ipns", true);
+// Gateway for these links. Default https://inbrowser.link: fetches the content
+// from peers and verifies it in the browser. With a local node (Kubo, IPFS Desktop):
+// user_pref("kit.ipfs.gateway", "http://localhost:8080");

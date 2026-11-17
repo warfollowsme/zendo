@@ -82,6 +82,7 @@ zendo/                        base
 │       │   ├── kit-ai.sys.mjs           AI assistant: MCP server, launching Claude Code
 │       │   ├── kit-live-css.sys.mjs     CSS without restart: themes, mods, sites, *.uc.css
 │       │   ├── kit-space-themes.uc.js   a theme per Zen space (Theme list in Create Space / theme picker)
+│       │   ├── kit-ipfs.sys.mjs         ipfs:// and ipns:// links through a gateway (kit.ipfs.gateway)
 │       │   └── kit-site-scripts.sys.mjs site scripts: sites/<name>.js on pages
 │       ├── CSS/              fx-autoconfig styles (*.uc.css): kit-layout, kit-ai
 │       ├── resources/        files for scripts: kit-ai/chatgpt.sys.mjs — ChatGPT, kit-ai/api.sys.mjs — API keys (Anthropic, OpenAI, OpenAI-compatible), kit-ai/voice.sys.mjs — voice input, kit-ai/policy.sys.mjs — what the assistant may do without asking

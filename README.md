@@ -53,7 +53,9 @@ Platform notes, AppImage, Flatpak and removal — in
   right of the page (preview only via the "Open Link in Glance" item; turn off
   with `kit.links.split = false`), the layout with toolbars and side panels,
   the AI assistant, site name in the address bar, minimalist folder icons,
-  "Copy as Markdown" in the tab menu (all need `--autoconfig`).
+  "Copy as Markdown" in the tab menu, `ipfs://` and `ipns://` links through a
+  gateway (`kit.ipfs.gateway`, inbrowser.link by default; a local node is
+  `http://localhost:8080`) (all need `--autoconfig`).
 
 Themes, mods and site styles are toggled with `bin/theme`, `bin/mod`,
 `bin/site` or in the **Settings** panel — see [Commands](#commands).
