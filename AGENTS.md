@@ -80,15 +80,17 @@ zendo/                        base
 │       │   ├── kit-layout-panels.uc.js  Settings and Develop panels
 │       │   ├── kit-ai.uc.js             AI assistant: panel and browser tools
 │       │   ├── kit-ai.sys.mjs           AI assistant: MCP server, launching Claude Code
+│       │   ├── kit-translate.uc.js      AI translator: address bar button, panels, "Translate Selection"
+│       │   ├── kit-translate.sys.mjs    AI translator: puts the page part into every tab
 │       │   ├── kit-live-css.sys.mjs     CSS without restart: themes, mods, sites, *.uc.css
 │       │   ├── kit-space-themes.uc.js   a theme per Zen space (Theme list in Create Space / theme picker)
 │       │   ├── kit-ipfs.sys.mjs         ipfs:// and ipns:// links through a gateway (kit.ipfs.gateway)
 │       │   └── kit-site-scripts.sys.mjs site scripts: sites/<name>.js on pages
-│       ├── CSS/              fx-autoconfig styles (*.uc.css): kit-layout, kit-ai
-│       ├── resources/        files for scripts: kit-ai/chatgpt.sys.mjs — ChatGPT, kit-ai/api.sys.mjs — API keys (Anthropic, OpenAI, OpenAI-compatible), kit-ai/voice.sys.mjs — voice input, kit-ai/policy.sys.mjs — what the assistant may do without asking
+│       ├── CSS/              fx-autoconfig styles (*.uc.css): kit-layout, kit-ai, kit-translate
+│       ├── resources/        files for scripts: kit-ai/chatgpt.sys.mjs — ChatGPT, kit-ai/api.sys.mjs — API keys (Anthropic, OpenAI, OpenAI-compatible), kit-ai/voice.sys.mjs — voice input, kit-ai/policy.sys.mjs — what the assistant may do without asking; kit-translate/engine.sys.mjs — translator prompt and model calls, kit-translate/page.sys.mjs — translating the page in the tab
 │       └── utils/            fx-autoconfig loader — DO NOT EDIT
 ├── program/                  fx-autoconfig files for the Zen program folder — DO NOT EDIT
-├── tests/                    tests run by bin/check (node): the assistant's approval policy and agent loops
+├── tests/                    tests run by bin/check (node): the assistant's approval policy and agent loops, the translator
 ├── zen-source/               Zen sources (not in the project's git) — DO NOT EDIT, read only
 └── .kit/                     local state: profile path, backups (not in git)
 

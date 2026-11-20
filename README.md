@@ -52,7 +52,8 @@ Platform notes, AppImage, Flatpak and removal — in
 - **Scripts:** links that a site opens in a new tab open in a split to the
   right of the page (preview only via the "Open Link in Glance" item; turn off
   with `kit.links.split = false`), the layout with toolbars and side panels,
-  the AI assistant, site name in the address bar, minimalist folder icons,
+  the AI assistant, the [AI translator](#ai-translator) in place of Firefox's
+  own, site name in the address bar, minimalist folder icons,
   "Copy as Markdown" in the tab menu, `ipfs://` and `ipns://` links through a
   gateway (`kit.ipfs.gateway`, inbrowser.link by default; a local node is
   `http://localhost:8080`) (all need `--autoconfig`).
@@ -99,6 +100,10 @@ practice:
   and the server itself asks for your yes before a tool that acts — whatever
   Claude Code was set to allow. With ChatGPT and API keys, the browser sends
   the model requests itself.
+- **The translator sends a page's text to the connected AI service** when you
+  translate it (Firefox's own translator works offline). Never from a private
+  window; a page is translated on its own only in a tab where you translated
+  one, or in a language you ticked "Always translate".
 
 Only enable scripts written by you or the assistant, and read them first.
 
@@ -345,6 +350,40 @@ means default:
 - `kit.ai.claude-path` — path to `claude`, if it wasn't found automatically;
 - `kit.ai.repo` — path to the repository, if the profile wasn't connected via
   `bin/install`.
+
+</details>
+
+## AI translator
+
+Firefox's own translator is turned off (`user.js`); the translate button in the
+address bar and **Translate Selection** in the page menu translate with the
+assistant's connection instead — ChatGPT, Claude Code or an API key. The button
+shows on pages in a language other than yours; its panel picks the languages
+and the model, and **Show original** brings the page back. What is on screen is
+translated first, the rest as you scroll, and new content as it appears; links,
+emphasis and images stay in place inside a translated sentence. A tab where you
+translated a page goes on translating pages in that language.
+
+By default the model is a fast one where the connection has it (a mini model,
+Haiku on Claude Code). Claude Code is the slowest to start — a couple of
+seconds for each batch of text.
+
+<details>
+<summary>Files and preferences</summary>
+
+`JS/kit-translate.uc.js` (the button, panels and menu item, requests to the
+model), `JS/kit-translate.sys.mjs` (puts the page part into every tab),
+`resources/kit-translate/page.sys.mjs` (the page part: finds the text, puts the
+translation in and the original back), `resources/kit-translate/engine.sys.mjs`
+(the prompt, the reply parser, the model call through `resources/kit-ai/`),
+`CSS/kit-translate.uc.css`. The page language is told by Firefox's own language
+detector, on the computer.
+
+- `kit.translate.to` — the language to translate into;
+- `kit.translate.model` — `provider:model`, e.g. `claude:sonnet`;
+- `kit.translate.always` — languages translated as soon as a page opens;
+- `browser.translations.enable`, `browser.translations.select.enable` — `true`
+  in the personal `user.js` brings Firefox's translator back alongside.
 
 </details>
 

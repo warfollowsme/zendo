@@ -48,6 +48,22 @@ user_pref("zen.urlbar.behavior", "normal");
 // user_pref("kit.ai.voice-allow", "sí, vale");
 // user_pref("kit.ai.voice-deny", "no, cancelar");
 
+// ---- Translation: the AI translator (JS/kit-translate.uc.js) instead of Firefox's own ----
+
+// Firefox's own translator off (default true): its address bar button, the
+// offer to translate a page and "Translate Selection" in the page menu. The AI
+// translator's button and menu item take their place and use the assistant's
+// connection. To have Firefox's translator as well, set both to true in the
+// personal user.js.
+user_pref("browser.translations.enable", false);
+user_pref("browser.translations.select.enable", false);
+// The language to translate into. Chosen in the translate panel; until then
+// the system's.
+// user_pref("kit.translate.to", "en");
+// Languages translated as soon as a page in them opens (comma-separated);
+// "Always translate …" in the translate panel adds to it.
+// user_pref("kit.translate.always", "de,fr");
+
 // ---- Links: no new windows; links from a page open in a split on the right (JS/link-split.uc.js) ----
 
 // Links and window.open calls with window sizes open as a tab, not a separate

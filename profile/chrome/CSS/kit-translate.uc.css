@@ -1,0 +1,233 @@
+/* AI translator (JS/kit-translate.uc.js): the address bar button and the
+   panels for a page and for selected text. */
+
+/* ---- the button: Zen's translation icon, in Firefox's own button's place */
+
+#kit-translate-button-icon {
+  list-style-image: url("chrome://browser/skin/zen-icons/translations.svg");
+}
+
+/* translated: the icon at full strength and the language next to it — what
+   Firefox's own button does in Zen */
+#kit-translate-button[translated] #kit-translate-button-icon {
+  fill: var(--toolbarbutton-icon-fill-attention, currentColor) !important;
+  fill-opacity: 1 !important;
+}
+
+#kit-translate-button[busy] #kit-translate-button-icon {
+  animation: kit-translate-pulse 1.4s ease-in-out infinite;
+}
+
+#kit-translate-button[error] #kit-translate-button-icon {
+  fill: light-dark(#d93a3a, #ff6b6b) !important;
+  fill-opacity: 1 !important;
+}
+
+@keyframes kit-translate-pulse {
+  50% { opacity: 0.35; }
+}
+
+/* the language the page is translated into, like Firefox's "ru" */
+#kit-translate-button-locale {
+  margin-inline: 3px 2px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 16px;
+  text-transform: lowercase;
+
+  &:empty {
+    display: none;
+  }
+}
+
+/* ---- panels */
+
+:is(#kit-translate-panel, #kit-translate-selection-panel) {
+  --kit-translate-pill: var(--zen-library-pill-bg, color-mix(in srgb, currentColor 7%, transparent));
+  --kit-translate-pill-hover: var(--zen-library-pill-hover-bg, color-mix(in srgb, currentColor 12%, transparent));
+}
+
+.kit-translate-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 320px;
+  padding: 12px;
+  font-size: 13px;
+
+  #kit-translate-selection-panel & {
+    width: 400px;
+  }
+}
+
+.kit-translate-title {
+  font-weight: 700;
+}
+
+.kit-translate-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.kit-translate-row {
+  display: grid;
+  grid-template-columns: 52px 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+.kit-translate-label {
+  opacity: 0.65;
+}
+
+.kit-translate-select {
+  appearance: none;
+  min-width: 0;
+  padding: 6px 28px 6px 10px;
+  border: none;
+  border-radius: 8px;
+  background: var(--kit-translate-pill) url("chrome://global/skin/icons/arrow-down-12.svg") right 10px center / 10px no-repeat;
+  -moz-context-properties: fill;
+  fill: currentColor;
+  color: inherit;
+  font: inherit;
+
+  &:hover:not(:disabled) {
+    background-color: var(--kit-translate-pill-hover);
+  }
+}
+
+.kit-translate-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+
+  & > input {
+    margin: 0;
+  }
+}
+
+.kit-translate-status {
+  opacity: 0.75;
+
+  &:empty {
+    display: none;
+  }
+
+  &.error {
+    opacity: 1;
+    color: light-dark(#c42b2b, #ff8080);
+  }
+}
+
+.kit-translate-connect {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 1.4;
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+.kit-translate-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+
+  &:not(:has(> :not([hidden]))) {
+    display: none;
+  }
+}
+
+.kit-translate-button {
+  appearance: none;
+  border: none;
+  border-radius: 8px;
+  padding: 6px 12px;
+  background: var(--kit-translate-pill);
+  color: inherit;
+  font: inherit;
+  font-weight: 500;
+
+  &:hover:not(:disabled) {
+    background: var(--kit-translate-pill-hover);
+  }
+
+  &.primary {
+    background: var(--button-background-color-primary, var(--zen-primary-color));
+    color: var(--button-primary-color, white);
+
+    &:hover:not(:disabled) {
+      background: var(--button-primary-hover-bgcolor, color-mix(in srgb, var(--zen-primary-color) 85%, black));
+    }
+  }
+
+  &:disabled {
+    opacity: 0.5;
+  }
+
+  &[hidden] {
+    display: none;
+  }
+}
+
+/* ---- selected text */
+
+.kit-translate-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+
+  & > .kit-translate-select {
+    flex: 1;
+  }
+}
+
+.kit-translate-result {
+  max-height: 320px;
+  overflow-y: auto;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--kit-translate-pill);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  user-select: text;
+  -moz-user-select: text;
+  cursor: text;
+
+  &[busy]:empty::before {
+    content: "Translating…";
+    opacity: 0.6;
+  }
+
+  &[busy]:not(:empty)::after {
+    content: "▍";
+    opacity: 0.5;
+    animation: kit-translate-pulse 1s steps(1) infinite;
+  }
+
+  &.error {
+    color: light-dark(#c42b2b, #ff8080);
+  }
+}
+
+.kit-translate-model {
+  font-size: 11px;
+  opacity: 0.55;
+
+  &:empty {
+    display: none;
+  }
+}
