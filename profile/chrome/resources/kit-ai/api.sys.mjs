@@ -378,15 +378,18 @@ export class AnthropicAgent extends AgentTurns {
       max_tokens: Math.min(64000, takes.maxTokens || 64000),
       stream: true,
       system: [{ type: "text", text: this.instructions, cache_control: { type: "ephemeral" } }],
-      tools: this.tools.map(t => ({
+      messages: this.history,
+      cache_control: { type: "ephemeral" },
+    };
+    // a request without tools (a translation) sends no tool list
+    if (this.tools.length) {
+      body.tools = this.tools.map(t => ({
         name: t.name,
         description: t.description,
         input_schema: t.parameters,
         eager_input_streaming: true,
-      })),
-      messages: this.history,
-      cache_control: { type: "ephemeral" },
-    };
+      }));
+    }
     // An effort level the model doesn't take is a 400 on every request: older
     // models take fewer levels (no "xhigh" before Opus 4.7) or none at all
     // (Haiku 4.5, Sonnet 4.5). Then the model's own default is used.
@@ -729,9 +732,12 @@ export class CompatibleAgent extends AgentTurns {
       model: this.model,
       stream: true,
       messages: [{ role: "system", content: this.instructions }, ...this.history],
-      tools: this.tools.map(t => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } })),
-      tool_choice: "auto",
     };
+    // a request without tools (a translation): servers refuse tool_choice without tools
+    if (this.tools.length) {
+      body.tools = this.tools.map(t => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.parameters } }));
+      body.tool_choice = "auto";
+    }
     if (this.effort && !plain) {
       body.reasoning_effort = this.effort;
     }

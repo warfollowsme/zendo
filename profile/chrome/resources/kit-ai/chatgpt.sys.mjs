@@ -696,7 +696,9 @@ export class ChatGPTAgent extends AgentTurns {
   // ui: { textStart, textDelta, textEnd, tool(id, name, input), toolDone(id, isError), status(text) }
   label = "ChatGPT";
 
-  constructor({ win, instructions, tools, callTool, ui, model, effort, saved }) {
+  // verbosity — how wordy the replies are: "low" for the assistant; a translation
+  // (JS/kit-translate.uc.js) asks for "medium", so nothing gets shortened
+  constructor({ win, instructions, tools, callTool, ui, model, effort, saved, verbosity = "low" }) {
     super();
     this.win = win;
     this.instructions = instructions;
@@ -705,6 +707,7 @@ export class ChatGPTAgent extends AgentTurns {
     this.ui = ui;
     this.model = model || saved?.model; // the one picked in the panel, also for a reopened chat
     this.effort = effort;
+    this.verbosity = verbosity;
     this.history = saved?.history || [];
     this.sessionId = saved?.sessionId || Services.uuid.generateUUID().toString().slice(1, -1);
   }
@@ -783,17 +786,20 @@ export class ChatGPTAgent extends AgentTurns {
       model: this.model,
       instructions: this.instructions,
       input: this.history,
-      tools: this.tools.map(t => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters, strict: false })),
-      tool_choice: "auto",
-      parallel_tool_calls: false,
       store: false,
       stream: true,
       prompt_cache_key: this.sessionId,
     };
+    // a request without tools (a translation) sends no tool settings either
+    if (this.tools.length) {
+      body.tools = this.tools.map(t => ({ type: "function", name: t.name, description: t.description, parameters: t.parameters, strict: false }));
+      body.tool_choice = "auto";
+      body.parallel_tool_calls = false;
+    }
     if (!this.plain) {
       body.include = ["reasoning.encrypted_content"];
       body.reasoning = { summary: "auto", ...(this.effort ? { effort: this.effort } : {}) };
-      body.text = { verbosity: "low" };
+      body.text = { verbosity: this.verbosity };
     }
     return body;
   }

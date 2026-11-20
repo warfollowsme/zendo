@@ -449,4 +449,5 @@ async function claudeAuth() {
   }
 }
 
-export const KitAI = { findRepo, findUserDir, personalAgents, McpServer, ClaudeSession, claudeAuth, APPROVAL_TIMEOUT };
+// findClaude and searchPath also serve the translator (resources/kit-translate/engine.sys.mjs)
+export const KitAI = { findRepo, findUserDir, personalAgents, findClaude, searchPath, McpServer, ClaudeSession, claudeAuth, APPROVAL_TIMEOUT };
