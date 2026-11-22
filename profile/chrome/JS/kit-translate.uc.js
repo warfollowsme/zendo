@@ -243,6 +243,7 @@
   // ---------------------------------------------------------------- the address bar button
 
   let button = null;
+  let buttonArrows = null;
   let buttonLabel = null;
   function createButton() {
     const actions = document.getElementById("page-action-buttons");
@@ -254,12 +255,19 @@
     button.className = "urlbar-page-action";
     button.setAttribute("role", "button");
     button.hidden = true;
+    // the same parts as Firefox's own button: icon, spinning arrows, language
     const icon = document.createXULElement("image");
     icon.id = "kit-translate-button-icon";
     icon.className = "urlbar-icon";
+    buttonArrows = document.createXULElement("image");
+    buttonArrows.id = "kit-translate-button-circle-arrows";
+    buttonArrows.className = "urlbar-icon";
+    buttonArrows.hidden = true;
     buttonLabel = el("span");
     buttonLabel.id = "kit-translate-button-locale";
-    button.append(icon, buttonLabel);
+    buttonLabel.setAttribute("aria-hidden", "true");
+    buttonLabel.hidden = true;
+    button.append(icon, buttonArrows, buttonLabel);
     // where Firefox's own button is
     const builtIn = document.getElementById("translations-button");
     if (builtIn?.parentNode === actions) {
@@ -289,9 +297,13 @@
     const web = /^https?$/.test(browser.currentURI?.scheme || "");
     const show = web && !!s && (s.active || !!s.error || (s.hasText && s.detected && !t.sameLanguage(s.lang, t.defaultTarget())));
     button.hidden = !show;
+    // like Firefox's: arrows while translating, the language once it is done
+    const busy = !!(s?.active && s.busy);
     button.toggleAttribute("translated", !!s?.active);
-    button.toggleAttribute("busy", !!(s?.active && s.busy));
+    button.toggleAttribute("busy", busy);
     button.toggleAttribute("error", !!s?.error);
+    buttonArrows.hidden = !busy;
+    buttonLabel.hidden = !s?.active || busy;
     buttonLabel.textContent = s?.active ? s.to.split("-")[0] : "";
     button.setAttribute(
       "tooltiptext",

@@ -1,46 +1,61 @@
 /* AI translator (JS/kit-translate.uc.js): the address bar button and the
    panels for a page and for selected text. */
 
-/* ---- the button: Zen's translation icon, in Firefox's own button's place */
+/* ---- the button: Firefox's own translate button, as it looks in Zen.
+   Copied from Firefox (browser/themes/shared/urlbar.css, #translations-button)
+   with our ids, and Zen's icon (zen-icons/icons.css). While translating, the
+   spinning arrows; once done, the language in a badge. */
 
 #kit-translate-button-icon {
-  list-style-image: url("chrome://browser/skin/zen-icons/translations.svg");
+  list-style-image: url("chrome://browser/skin/zen-icons/translations.svg") !important;
+  --urlbar-icon-fill-opacity: 0.6;
+  /* The translation icon's right letter is 1px too long, so account for that here.
+     Don't use margin-inline-end as this is adjusting the art of the icon. */
+  margin-right: -1px;
+
+  #kit-translate-button[translated] > & {
+    fill: var(--toolbarbutton-icon-fill-attention) !important;
+    fill-opacity: 1 !important;
+    margin-inline: var(--space-small);
+  }
+
+  /* ours only: the translation stopped on an error */
+  #kit-translate-button[error] > & {
+    fill: light-dark(#d93a3a, #ff6b6b) !important;
+    fill-opacity: 1 !important;
+  }
 }
 
-/* translated: the icon at full strength and the language next to it — what
-   Firefox's own button does in Zen */
-#kit-translate-button[translated] #kit-translate-button-icon {
-  fill: var(--toolbarbutton-icon-fill-attention, currentColor) !important;
+#kit-translate-button-circle-arrows {
+  height: 16px;
+  width: 16px;
+  list-style-image: url("chrome://global/skin/icons/loading.svg");
+  fill: var(--toolbarbutton-icon-fill-attention) !important;
   fill-opacity: 1 !important;
+  margin-inline-end: var(--space-small);
 }
 
-#kit-translate-button[busy] #kit-translate-button-icon {
-  animation: kit-translate-pulse 1.4s ease-in-out infinite;
-}
-
-#kit-translate-button[error] #kit-translate-button-icon {
-  fill: light-dark(#d93a3a, #ff6b6b) !important;
-  fill-opacity: 1 !important;
-}
-
-@keyframes kit-translate-pulse {
-  50% { opacity: 0.35; }
-}
-
-/* the language the page is translated into, like Firefox's "ru" */
 #kit-translate-button-locale {
-  margin-inline: 3px 2px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 16px;
-  text-transform: lowercase;
+  background-color: var(--toolbarbutton-icon-fill-attention);
+  color: var(--toolbarbutton-icon-fill-attention-text);
+  border-radius: var(--border-radius-small);
+  font-size: 0.8em;
+  height: 20px;
+  min-width: 20px;
+  text-align: center;
+  padding-top: 3px;
+  padding-inline: 1px;
+  box-sizing: border-box;
+  margin-inline-end: var(--space-small);
+  margin-block: -2px;
 
-  &:empty {
+  &[hidden] {
     display: none;
   }
+}
+
+#kit-translate-button[translated] {
+  width: auto !important;
 }
 
 /* ---- panels */
@@ -215,7 +230,7 @@
   &[busy]:not(:empty)::after {
     content: "▍";
     opacity: 0.5;
-    animation: kit-translate-pulse 1s steps(1) infinite;
+    animation: kit-translate-blink 1s steps(1) infinite;
   }
 
   &.error {
@@ -230,4 +245,9 @@
   &:empty {
     display: none;
   }
+}
+
+/* the cursor at the end of a translation that is still coming */
+@keyframes kit-translate-blink {
+  50% { opacity: 0; }
 }
