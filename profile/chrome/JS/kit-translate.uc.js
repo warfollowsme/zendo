@@ -294,7 +294,8 @@
     const t = engine();
     const browser = gBrowser.selectedBrowser;
     const s = tabs.get(browser);
-    const web = /^https?$/.test(browser.currentURI?.scheme || "");
+    // web pages and pages opened from disk; not about:, view-source: and the like
+    const web = /^(https?|file)$/.test(browser.currentURI?.scheme || "");
     const show = web && !!s && (s.active || !!s.error || (s.hasText && s.detected && !t.sameLanguage(s.lang, t.defaultTarget())));
     button.hidden = !show;
     // like Firefox's: arrows while translating, the language once it is done

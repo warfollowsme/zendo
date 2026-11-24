@@ -571,7 +571,7 @@ export function pageScript(env) {
 
   function start(to, from, model) {
     const doc = win()?.document;
-    if (!doc?.body || !/^https?:$/.test(doc.location?.protocol)) {
+    if (!doc?.body || !/^(https?|file):$/.test(doc.location?.protocol)) {
       return;
     }
     let p = pages.get(doc);
@@ -632,7 +632,7 @@ export function pageScript(env) {
   function info() {
     const w = win();
     const doc = w?.document;
-    if (!doc?.body || !/^https?:$/.test(w.location.protocol)) {
+    if (!doc?.body || !/^(https?|file):$/.test(w.location.protocol)) {
       return null;
     }
     const p = pages.get(doc);
