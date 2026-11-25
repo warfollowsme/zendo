@@ -85,12 +85,13 @@ zendo/                        base
 │       │   ├── kit-live-css.sys.mjs     CSS without restart: themes, mods, sites, *.uc.css
 │       │   ├── kit-space-themes.uc.js   a theme per Zen space (Theme list in Create Space / theme picker)
 │       │   ├── kit-ipfs.sys.mjs         ipfs:// and ipns:// links through a gateway (kit.ipfs.gateway)
+│       │   ├── kit-markdown.sys.mjs     Markdown files (.md) opened in a tab shown formatted
 │       │   └── kit-site-scripts.sys.mjs site scripts: sites/<name>.js on pages
 │       ├── CSS/              fx-autoconfig styles (*.uc.css): kit-layout, kit-ai, kit-translate
-│       ├── resources/        files for scripts: kit-ai/chatgpt.sys.mjs — ChatGPT, kit-ai/api.sys.mjs — API keys (Anthropic, OpenAI, OpenAI-compatible), kit-ai/voice.sys.mjs — voice input, kit-ai/policy.sys.mjs — what the assistant may do without asking; kit-translate/engine.sys.mjs — translator prompt and model calls, kit-translate/page.sys.mjs — translating the page in the tab
+│       ├── resources/        files for scripts: kit-ai/chatgpt.sys.mjs — ChatGPT, kit-ai/api.sys.mjs — API keys (Anthropic, OpenAI, OpenAI-compatible), kit-ai/voice.sys.mjs — voice input, kit-ai/policy.sys.mjs — what the assistant may do without asking; kit-translate/engine.sys.mjs — translator prompt and model calls, kit-translate/page.sys.mjs — translating the page in the tab; kit-markdown/render.sys.mjs — Markdown → HTML, kit-markdown/page.sys.mjs — showing it in the tab (sanitized)
 │       └── utils/            fx-autoconfig loader — DO NOT EDIT
 ├── program/                  fx-autoconfig files for the Zen program folder — DO NOT EDIT
-├── tests/                    tests run by bin/check (node): the assistant's approval policy and agent loops, the translator
+├── tests/                    tests run by bin/check (node): the assistant's approval policy and agent loops, the translator, the Markdown renderer
 ├── zen-source/               Zen sources (not in the project's git) — DO NOT EDIT, read only
 └── .kit/                     local state: profile path, backups (not in git)
 
