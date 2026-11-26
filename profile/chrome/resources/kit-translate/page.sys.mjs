@@ -16,6 +16,125 @@
 //
 // What is on screen goes first; the rest follows as the page is scrolled
 // (IntersectionObserver), and new content (MutationObserver) is translated too.
+//
+// A PDF is different: Firefox shows it in its own viewer (pdf.js), where each
+// page is a picture (canvas) with an invisible text layer over it, for
+// selecting and finding. The viewer itself (its toolbar, the outline) is not
+// translated. The text layer of a page is gathered into paragraphs by where
+// its lines are (pdfParagraphs below), and each paragraph's translation is
+// drawn over the picture: a box in the colour of the paper, placed and sized
+// in parts of the page, so it follows the zoom. The text layer stays as it is.
+
+// A PDF page's text layer — its pieces of text in the order of the page's
+// content, each with its box in pixels — into paragraphs: pieces side by side
+// make a line, lines of one size close under each other make a paragraph; an
+// indented first line, a blank line, a short line before a long one, the next
+// item of a list start a new one. Returns
+// [{ text, x0, y0, x1, y1, size, pitch, lines, align }]. On its own, so the
+// tests can check it (tests/translate.test.mjs); the page script gets it
+// through env.
+export function pdfParagraphs(pieces) {
+  const MARKER = /^(?:[•◦▪▫‣●○■□–—-]|\(?\d{1,3}[.)]|\[\d{1,3}\]|\(?[a-zA-Z][.)])\s/;
+  const lines = [];
+  let line = null;
+  for (const piece of pieces) {
+    const text = String(piece.text || "").replace(/\s+/g, " ");
+    const w = piece.x1 - piece.x0;
+    const h = piece.y1 - piece.y0;
+    if (!text.trim()) {
+      if (line && text) {
+        line.space = true; // a space of its own
+      }
+      continue;
+    }
+    if (!(w > 0 && h > 0) || (h > 1.5 * w && text.trim().length > 2)) {
+      continue; // nothing to see, or written up or down the page: left as it is
+    }
+    const overlap = line ? Math.min(line.b, piece.y1) - Math.max(line.t, piece.y0) : 0;
+    const gap = line ? piece.x0 - line.x1 : 0;
+    if (line && overlap > 0.4 * Math.min(h, line.size) && gap > -0.5 * line.size && gap < 2 * line.size) {
+      const space = line.space || gap > 0.15 * Math.min(h, line.size);
+      line.text += space && !line.text.endsWith(" ") && !text.startsWith(" ") ? " " + text : text;
+      line.x1 = Math.max(line.x1, piece.x1);
+      line.y0 = Math.min(line.y0, piece.y0);
+      line.y1 = Math.max(line.y1, piece.y1);
+      // the line's size and place are those of its longest piece, not of a superscript
+      if (text.trim().length > line.main) {
+        Object.assign(line, { main: text.trim().length, size: h, t: piece.y0, b: piece.y1 });
+      }
+    } else {
+      line = { text, x0: piece.x0, y0: piece.y0, x1: piece.x1, y1: piece.y1, t: piece.y0, b: piece.y1, size: h, main: text.trim().length };
+      lines.push(line);
+    }
+    line.space = false;
+  }
+
+  function continues(para, line) {
+    const size = para.size;
+    const last = para.lines[para.lines.length - 1];
+    if (Math.abs(line.size - size) > 0.15 * size) {
+      return false; // another size: a heading, a caption, a footnote
+    }
+    const gap = line.t - last.b;
+    if (gap < -0.25 * size) {
+      return false; // not below the last line: the next column
+    }
+    const usual = para.gaps.length ? para.gaps.reduce((a, b) => a + b, 0) / para.gaps.length : null;
+    if (gap > (usual === null ? 0.9 * size : usual + 0.4 * size)) {
+      return false; // a blank line between
+    }
+    if (line.x0 >= para.x1 || line.x1 <= para.x0 || para.x0 - line.x0 > 5 * size) {
+      return false; // beside, not under
+    }
+    const indent = line.x0 - para.x0;
+    if (MARKER.test(para.lines[0].text)) {
+      if (MARKER.test(line.text) && Math.abs(line.x0 - para.lines[0].x0) < 0.6 * size) {
+        return false; // the next item of a list (its lines may hang under the words)
+      }
+    } else if (indent > 5 * size || (indent > 0.6 * size && line.x1 > para.x1 - size)) {
+      return false; // an indented first line, or a line set apart
+    }
+    if (last.x1 < line.x1 - Math.max(2 * size, 0.25 * (line.x1 - line.x0))) {
+      return false; // the last line ended short: a heading, or a paragraph's end
+    }
+    return true;
+  }
+
+  // "increas-" + "ingly" → "increasingly"
+  const join = (a, b) => (/\p{L}[-­‐]$/u.test(a) && /^\p{Ll}/u.test(b) ? a.slice(0, -1) + b : `${a} ${b}`);
+
+  const paras = [];
+  let para = null;
+  for (const line of lines) {
+    line.text = line.text.trim();
+    if (para && continues(para, line)) {
+      para.gaps.push(line.t - para.lines[para.lines.length - 1].b);
+      para.lines.push(line);
+      para.text = join(para.text, line.text);
+      para.x0 = Math.min(para.x0, line.x0);
+      para.x1 = Math.max(para.x1, line.x1);
+      para.y1 = Math.max(para.y1, line.y1);
+    } else {
+      para = { text: line.text, lines: [line], gaps: [], x0: line.x0, y0: line.y0, x1: line.x1, y1: line.y1, size: line.size };
+      paras.push(para);
+    }
+  }
+  return paras.map(p => {
+    const n = p.lines.length;
+    const full = n > 2 && p.lines.slice(0, -1).every(l => p.x1 - l.x1 < p.size);
+    return {
+      text: p.text,
+      x0: p.x0,
+      y0: p.y0,
+      x1: p.x1,
+      y1: p.y1,
+      size: p.size,
+      pitch: n > 1 ? (p.lines[n - 1].t - p.lines[0].t) / (n - 1) : 0,
+      lines: n,
+      align: full ? "justify" : "left",
+    };
+  });
+}
 
 export function pageScript(env) {
   const TEXT = 3;
@@ -318,6 +437,10 @@ export function pageScript(env) {
       return;
     }
     seg.undo = null;
+    if ("block" in undo) {
+      undo.block?.remove(); // a PDF paragraph: its box goes
+      return;
+    }
     for (const node of undo.created) {
       node.remove();
     }
@@ -331,6 +454,358 @@ export function pageScript(env) {
     for (const node of seg.nodes) {
       seg.parent.insertBefore(node, after);
     }
+  }
+
+  // ---------------------------------------------------------------- PDF files
+
+  const OVERLAY = "kit-pdf-translation";
+
+  function isPdf(doc) {
+    return doc.contentType === "application/pdf" && !!doc.getElementById("viewer");
+  }
+
+  // the text layers the viewer has finished drawing (it adds .endOfContent last)
+  function pdfLayer(page) {
+    const layer = page.querySelector(":scope > .textLayer");
+    return layer && !layer.hidden && layer.querySelector(":scope > .endOfContent") ? layer : null;
+  }
+
+  function pdfLayers(doc) {
+    const out = [];
+    const pages = doc.querySelectorAll("#viewer .page");
+    for (let k = 0; k < pages.length; k++) {
+      const layer = pdfLayer(pages[k]);
+      if (layer) {
+        out.push(layer);
+      }
+    }
+    return out;
+  }
+
+  // The pieces of text of a layer, each with its box relative to the page.
+  // A piece is a span of the layer (or of a .markedContent span in it); spans
+  // inside a piece are the viewer's search highlights.
+  function pdfPieces(layer, frame) {
+    const pieces = [];
+    const families = new Map();
+    const spans = layer.querySelectorAll("span");
+    for (let k = 0; k < spans.length; k++) {
+      const span = spans[k];
+      const up = span.parentNode;
+      if (span.classList.contains("markedContent") || (up !== layer && !up.classList.contains("markedContent"))) {
+        continue;
+      }
+      const r = span.getBoundingClientRect();
+      const text = span.textContent;
+      pieces.push({ text, x0: r.left - frame.left, y0: r.top - frame.top, x1: r.right - frame.left, y1: r.bottom - frame.top });
+      const family = span.style.fontFamily;
+      if (family) {
+        families.set(family, (families.get(family) || 0) + text.length);
+      }
+    }
+    // the viewer's guess at the page's font: serif, sans-serif or monospace
+    const family = [...families].sort((a, b) => b[1] - a[1])[0]?.[0] || "sans-serif";
+    return { pieces, family };
+  }
+
+  function placeOverlay(entry) {
+    if (entry.layer.parentNode === entry.page) {
+      entry.layer.after(entry.overlay); // over the text layer, under the links
+    } else {
+      entry.page.append(entry.overlay);
+    }
+  }
+
+  // Pages the viewer has drawn (or drawn anew: it clears a page when it zooms
+  // and drops pages far from the screen) → their paragraphs; translations come
+  // from the cache when a page is drawn again.
+  function scanPdf(p) {
+    const pages = p.doc.querySelectorAll("#viewer .page");
+    for (let k = 0; k < pages.length; k++) {
+      const page = pages[k];
+      const layer = pdfLayer(page);
+      let entry = p.pdfPages.get(page);
+      if (entry && entry.layer !== layer) {
+        dropPdfPage(p, entry);
+        entry = null;
+      }
+      if (!layer) {
+        continue;
+      }
+      if (entry) {
+        if (entry.overlay.parentNode !== page) {
+          placeOverlay(entry); // the viewer cleared the page, the text layer stayed
+        }
+        continue;
+      }
+      const frame = layer.getBoundingClientRect();
+      if (!(frame.width > 0 && frame.height > 0)) {
+        continue;
+      }
+      const overlay = p.doc.createElement("div");
+      overlay.className = OVERLAY;
+      for (const [name, value] of Object.entries({
+        position: "absolute",
+        inset: "0",
+        "z-index": "0",
+        "container-type": "size", // the boxes are sized in its units (cqh, cqw): they follow the zoom
+        "pointer-events": "none",
+      })) {
+        overlay.style.setProperty(name, value);
+      }
+      entry = { page, layer, overlay, segs: new Set(), paper: undefined, dropped: false };
+      placeOverlay(entry);
+      p.pdfPages.set(page, entry);
+      const { pieces, family } = pdfPieces(layer, frame);
+      const W = frame.width;
+      const H = frame.height;
+      let set = p.byAnchor.get(page);
+      if (!set) {
+        set = new Set();
+        p.byAnchor.set(page, set);
+        p.io.observe(page);
+      }
+      for (const para of env.pdfParagraphs(pieces)) {
+        if (!LETTER.test(para.text)) {
+          continue;
+        }
+        const box = {
+          x0: para.x0 / W,
+          y0: para.y0 / H,
+          x1: para.x1 / W,
+          y1: para.y1 / H,
+          size: para.size / H,
+          pitch: para.pitch / H,
+          padX: (0.2 * para.size) / W,
+          padY: (0.12 * para.size) / H,
+          lines: para.lines,
+          align: para.align,
+        };
+        const seg = { pdf: true, entry, parent: page, box, family, source: escapeText(para.text).trim(), state: "new", tries: 0, undo: null };
+        entry.segs.add(seg);
+        set.add(seg);
+        if (p.visible.has(page)) {
+          queue(p, seg);
+        }
+      }
+    }
+    p.mo.takeRecords(); // our own overlays
+  }
+
+  function dropPdfPage(p, entry) {
+    p.pdfPages.delete(entry.page);
+    entry.dropped = true;
+    const set = p.byAnchor.get(entry.page);
+    for (const seg of entry.segs) {
+      set?.delete(seg);
+      p.queue.delete(seg);
+      seg.state = "gone";
+      seg.undo = null;
+    }
+    p.applied = p.applied.filter(seg => seg.entry !== entry);
+    entry.overlay.remove();
+  }
+
+  function onMutatePdf(p, records) {
+    if (!p.active || p.timer) {
+      return;
+    }
+    const ours = list => {
+      for (let k = 0; k < list.length; k++) {
+        if (list[k].nodeType !== ELEMENT || !list[k].classList.contains(OVERLAY)) {
+          return false;
+        }
+      }
+      return true;
+    };
+    for (let k = 0; k < records.length; k++) {
+      const r = records[k];
+      if (r.target.nodeType === ELEMENT && r.target.closest(`.${OVERLAY}`)) {
+        continue; // our own boxes
+      }
+      if (r.type === "childList" && !r.removedNodes.length && ours(r.addedNodes)) {
+        continue;
+      }
+      p.timer = env.setTimeout(() => {
+        p.timer = 0;
+        if (p.active) {
+          scanPdf(p);
+          pump(p);
+        }
+      }, RESCAN_MS);
+      return;
+    }
+  }
+
+  // The page's picture, small, to see the colours of the paper and the ink
+  // around a paragraph. Taken once the viewer has drawn the page.
+  function paper(entry) {
+    if (entry.paper !== undefined) {
+      return entry.paper;
+    }
+    if (entry.page.getAttribute("data-loaded") !== "true") {
+      return null; // not drawn yet: plain colours for now, a look later
+    }
+    entry.paper = null;
+    try {
+      const canvas = entry.page.querySelector(".canvasWrapper canvas");
+      if (canvas?.width && canvas.height) {
+        const w = Math.min(canvas.width, 500);
+        const h = Math.max(1, Math.round((canvas.height * w) / canvas.width));
+        const small = entry.page.ownerDocument.createElement("canvas");
+        small.width = w;
+        small.height = h;
+        const ctx = small.getContext("2d");
+        ctx.imageSmoothingEnabled = false; // pixels as they are, not blurred into grey
+        ctx.drawImage(canvas, 0, 0, w, h);
+        entry.paper = { w, h, data: ctx.getImageData(0, 0, w, h).data };
+      }
+    } catch (e) {
+      // the picture can't be read: plain colours
+    }
+    return entry.paper;
+  }
+
+  function colors(seg) {
+    const plain = { bg: "rgb(255, 255, 255)", ink: "rgb(0, 0, 0)" };
+    const pic = paper(seg.entry);
+    if (!pic) {
+      return plain;
+    }
+    const { w, h, data } = pic;
+    const pixel = (fx, fy) => {
+      const x = Math.min(w - 1, Math.max(0, Math.round(fx * w)));
+      const y = Math.min(h - 1, Math.max(0, Math.round(fy * h)));
+      const i = (y * w + x) * 4;
+      return data[i + 3] ? [data[i], data[i + 1], data[i + 2]] : [255, 255, 255];
+    };
+    const distance = (a, c) => Math.hypot(a[0] - c[0], a[1] - c[1], a[2] - c[2]);
+    const b = seg.box;
+    const left = b.x0 - 2 * b.padX;
+    const right = b.x1 + 2 * b.padX;
+    const top = b.y0 - 2 * b.padY;
+    const bottom = b.y1 + 2 * b.padY;
+    const middle = (b.y0 + b.y1) / 2;
+    // the paper: the commonest colour just around the box
+    const around = [[left, top], [right, top], [left, bottom], [right, bottom], [left, middle], [right, middle]].map(([x, y]) => pixel(x, y));
+    let bg = around[0];
+    let most = 0;
+    for (const c of around) {
+      const n = around.filter(o => distance(o, c) < 24).length;
+      if (n > most) {
+        most = n;
+        bg = c;
+      }
+    }
+    // the ink: inside the box, the colour farthest from the paper
+    let ink = null;
+    let far = 0;
+    const x0 = Math.floor(b.x0 * w);
+    const x1 = Math.ceil(b.x1 * w);
+    const y0 = Math.floor(b.y0 * h);
+    const y1 = Math.ceil(b.y1 * h);
+    const step = Math.max(1, Math.round(Math.sqrt(((x1 - x0) * (y1 - y0)) / 4000)));
+    for (let y = y0; y < y1; y += step) {
+      for (let x = x0; x < x1; x += step) {
+        const c = pixel(x / w, y / h);
+        const d = distance(c, bg);
+        if (d > far) {
+          far = d;
+          ink = c;
+        }
+      }
+    }
+    if (!ink || far < 80) {
+      ink = bg[0] * 0.3 + bg[1] * 0.59 + bg[2] * 0.11 > 128 ? [0, 0, 0] : [255, 255, 255];
+    }
+    const rgb = c => `rgb(${c[0]}, ${c[1]}, ${c[2]})`;
+    return { bg: rgb(bg), ink: rgb(ink) };
+  }
+
+  const percent = v => `${(v * 100).toFixed(4)}%`;
+  const cqh = v => `${(v * 100).toFixed(4)}cqh`;
+  const cqw = v => `${(v * 100).toFixed(4)}cqw`;
+  const MIN_SCALE = 0.6; // a translation longer than the original is set this much smaller, at most
+
+  // A longer translation is set smaller until it fits the box; if it still
+  // doesn't, the box grows: rightwards for one line, down for a paragraph.
+  function fit(block, box) {
+    if (!block.clientWidth || !block.clientHeight) {
+      return; // not laid out: nothing to measure
+    }
+    const one = box.lines < 2;
+    const over = () => (one ? block.scrollWidth / block.clientWidth : block.scrollHeight / block.clientHeight);
+    let scale = 1;
+    for (let k = 0; k < 6; k++) {
+      const o = over();
+      if (!(o > 1.01) || scale <= MIN_SCALE) {
+        break;
+      }
+      scale = Math.max(MIN_SCALE, scale / (one ? o : Math.sqrt(o)));
+      block.style.setProperty("font-size", cqh(box.size * scale));
+    }
+    if (over() > 1.01) {
+      const side = one ? "width" : "height";
+      block.style.setProperty(`min-${side}`, block.style.getPropertyValue(side));
+      block.style.setProperty(side, one ? "max-content" : "auto");
+      block.style.setProperty("overflow", "visible");
+    }
+  }
+
+  function applyPdf(p, seg, translation) {
+    const entry = seg.entry;
+    if (entry.dropped || !entry.layer.isConnected) {
+      return false;
+    }
+    if (entry.overlay.parentNode !== entry.page) {
+      placeOverlay(entry);
+    }
+    seg.undo = { block: null };
+    const text = unescapeText(translation.replace(/<\/?[tx]\d+\s*\/?>/g, ""))
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!text || text === unescapeText(seg.source)) {
+      return true; // nothing to change: a formula, a name — the page's own text stays
+    }
+    const b = seg.box;
+    const { bg, ink } = colors(seg);
+    const block = p.doc.createElement("div");
+    block.className = `${OVERLAY}-block`;
+    block.lang = p.to; // for hyphenation
+    block.textContent = text;
+    const lineHeight = b.lines > 1 && b.pitch > 0 ? Math.min(2, Math.max(1, b.pitch / b.size)) : 1;
+    for (const [name, value] of Object.entries({
+      position: "absolute",
+      left: percent(b.x0 - b.padX),
+      top: percent(b.y0 - b.padY),
+      width: percent(b.x1 - b.x0 + 2 * b.padX),
+      height: percent(b.y1 - b.y0 + 2 * b.padY),
+      padding: `${cqh(b.padY)} ${cqw(b.padX)}`,
+      margin: "0",
+      "box-sizing": "border-box",
+      "background-color": bg,
+      color: ink,
+      "font-family": seg.family,
+      "font-size": cqh(b.size),
+      "font-weight": "normal",
+      "font-style": "normal",
+      "line-height": String(lineHeight),
+      "text-align": b.align,
+      "text-indent": "0",
+      "white-space": b.lines > 1 ? "normal" : "nowrap",
+      hyphens: "auto",
+      "overflow-wrap": "break-word",
+      overflow: "hidden",
+      "pointer-events": "auto", // its words can be selected and copied
+      "user-select": "text",
+      cursor: "text",
+    })) {
+      block.style.setProperty(name, value);
+    }
+    entry.overlay.append(block);
+    fit(block, b);
+    seg.undo.block = block;
+    return true;
   }
 
   // ---------------------------------------------------------------- the translation of a page
@@ -369,7 +844,17 @@ export function pageScript(env) {
       sent: 0,
       reported: "",
       cache: cacheFor(to, model),
+      pdfPages: new Map(), // a PDF's page element → its text layer, overlay and paragraphs
     };
+    if (isPdf(doc)) {
+      // the viewer scrolls its own container: "near the screen" is near what it shows
+      const root = doc.getElementById("viewerContainer");
+      p.io = new w.IntersectionObserver(entries => onIntersect(p, entries), { root, rootMargin: "100% 0px" });
+      p.mo = new w.MutationObserver(records => onMutatePdf(p, records));
+      p.mo.observe(doc.getElementById("viewer"), { childList: true, subtree: true, attributes: true, attributeFilter: ["hidden"] });
+      scanPdf(p);
+      return p;
+    }
     p.io = new w.IntersectionObserver(entries => onIntersect(p, entries), { rootMargin: "100% 0px" });
     p.mo = new w.MutationObserver(records => onMutate(p, records));
     p.mo.observe(doc.body, { childList: true, subtree: true, characterData: true });
@@ -408,15 +893,19 @@ export function pageScript(env) {
     pump(p);
   }
 
-  function finish(p, seg, translation) {
+  function remember(p, source, translation) {
     const cache = p.cache;
-    cache.set(seg.source, translation);
+    cache.set(source, translation);
     if (cache.size > CACHE_SIZE) {
       cache.delete(cache.keys().next().value);
     }
+  }
+
+  function finish(p, seg, translation) {
+    remember(p, seg.source, translation);
     let ok = false;
     try {
-      ok = apply(seg, translation);
+      ok = seg.pdf ? applyPdf(p, seg, translation) : apply(seg, translation);
     } catch (e) {
       console.error("kit-translate:", e);
     }
@@ -443,7 +932,11 @@ export function pageScript(env) {
       const height = p.win.innerHeight;
       const order = [...p.queue]
         .map(seg => {
-          const r = seg.parent.getBoundingClientRect();
+          let r = seg.parent.getBoundingClientRect();
+          if (seg.pdf) {
+            // a paragraph's place on its page
+            r = { top: r.top + seg.box.y0 * r.height, bottom: r.top + seg.box.y1 * r.height };
+          }
           return { seg, away: r.bottom < 0 ? -r.bottom : r.top > height ? r.top - height : 0, top: r.top };
         })
         .sort((a, b) => a.away - b.away || a.top - b.top);
@@ -607,6 +1100,11 @@ export function pageScript(env) {
       }
     }
     p.applied = [];
+    for (const entry of p.pdfPages.values()) {
+      entry.dropped = true;
+      entry.overlay.remove();
+    }
+    p.pdfPages.clear();
     pages.delete(p.doc);
     report(p);
   }
@@ -614,16 +1112,18 @@ export function pageScript(env) {
   // ---------------------------------------------------------------- the page for the window
 
   // Some of the page's text, for the browser to tell its language.
-  function sample(body, max = 2500) {
-    const walker = body.ownerDocument.createTreeWalker(body, 4 /* NodeFilter.SHOW_TEXT */);
+  function sample(roots, max = 2500) {
     let out = "";
-    for (let n = walker.nextNode(); n && out.length < max; n = walker.nextNode()) {
-      if (OPAQUE.has(n.parentNode?.localName)) {
-        continue;
-      }
-      const text = n.nodeValue.replace(/\s+/g, " ").trim();
-      if (text.length > 1) {
-        out += text + " ";
+    for (const root of roots) {
+      const walker = root.ownerDocument.createTreeWalker(root, 4 /* NodeFilter.SHOW_TEXT */);
+      for (let n = walker.nextNode(); n && out.length < max; n = walker.nextNode()) {
+        if (OPAQUE.has(n.parentNode?.localName)) {
+          continue;
+        }
+        const text = n.nodeValue.replace(/\s+/g, " ").trim();
+        if (text.length > 1) {
+          out += text + " ";
+        }
       }
     }
     return out.slice(0, max);
@@ -636,12 +1136,46 @@ export function pageScript(env) {
       return null;
     }
     const p = pages.get(doc);
+    // a PDF: the text of its pages, not of the viewer, whose language is the browser's
+    const pdf = isPdf(doc);
     return {
       url: doc.URL,
-      lang: doc.documentElement.getAttribute("lang") || "",
-      sample: sample(doc.body),
+      lang: pdf ? "" : doc.documentElement.getAttribute("lang") || "",
+      sample: sample(pdf ? pdfLayers(doc) : [doc.body]),
       state: p ? { active: true, busy: false, error: p.error, to: p.to, from: p.from, model: p.model } : null,
     };
+  }
+
+  // A PDF's text appears once the viewer has drawn its first pages: the window
+  // hears of it then, and once more when there is enough text to be sure of
+  // the language.
+  function watchPdf(doc) {
+    const viewer = doc.getElementById("viewer");
+    let timer = 0;
+    let told = false;
+    const look = () => {
+      timer = 0;
+      if (win()?.document !== doc) {
+        observer.disconnect(); // another page in the tab
+        return;
+      }
+      const layers = pdfLayers(doc);
+      if (!layers.length) {
+        return;
+      }
+      const enough = sample(layers).length >= 300;
+      if (enough || !told) {
+        told = true;
+        sendInfo();
+      }
+      if (enough) {
+        observer.disconnect();
+      }
+    };
+    const observer = new doc.defaultView.MutationObserver(() => {
+      timer ||= env.setTimeout(look, RESCAN_MS);
+    });
+    observer.observe(viewer, { childList: true, subtree: true });
   }
 
   function sendInfo(onlyIfShort) {
@@ -664,6 +1198,13 @@ export function pageScript(env) {
   env.on("DOMContentLoaded", event => {
     if (topDocument(event)) {
       lastInfo = sendInfo();
+      try {
+        if (isPdf(event.target) && !env.isPrivate()) {
+          watchPdf(event.target);
+        }
+      } catch (e) {
+        console.error("kit-translate:", e);
+      }
     }
   });
   // the page may fill itself in after its markup: one more look once it has loaded
@@ -700,8 +1241,12 @@ export function pageScript(env) {
   env.listen("KitTranslate:Result", ({ id, i, text }) => {
     const p = batchPages.get(id);
     const seg = p?.batches.get(id)?.[i];
-    if (seg && p.active && seg.state === "pending") {
-      finish(p, seg, text);
+    if (seg && p.active) {
+      if (seg.state === "pending") {
+        finish(p, seg, text);
+      } else {
+        remember(p, seg.source, text); // its place is gone (a PDF page drawn anew): for the next one
+      }
     }
   });
   env.listen("KitTranslate:Done", ({ id, missing, error }) => {

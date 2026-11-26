@@ -88,7 +88,7 @@ zendo/                        base
 │       │   ├── kit-markdown.sys.mjs     Markdown files (.md) opened in a tab shown formatted
 │       │   └── kit-site-scripts.sys.mjs site scripts: sites/<name>.js on pages
 │       ├── CSS/              fx-autoconfig styles (*.uc.css): kit-layout, kit-ai, kit-translate
-│       ├── resources/        files for scripts: kit-ai/chatgpt.sys.mjs — ChatGPT, kit-ai/api.sys.mjs — API keys (Anthropic, OpenAI, OpenAI-compatible), kit-ai/voice.sys.mjs — voice input, kit-ai/policy.sys.mjs — what the assistant may do without asking; kit-translate/engine.sys.mjs — translator prompt and model calls, kit-translate/page.sys.mjs — translating the page in the tab; kit-markdown/render.sys.mjs — Markdown → HTML, kit-markdown/page.sys.mjs — showing it in the tab (sanitized)
+│       ├── resources/        files for scripts: kit-ai/chatgpt.sys.mjs — ChatGPT, kit-ai/api.sys.mjs — API keys (Anthropic, OpenAI, OpenAI-compatible), kit-ai/voice.sys.mjs — voice input, kit-ai/policy.sys.mjs — what the assistant may do without asking; kit-translate/engine.sys.mjs — translator prompt and model calls, kit-translate/page.sys.mjs — translating the page in the tab (and PDF pages: paragraphs from pdf.js's text layer, the translation drawn over them); kit-markdown/render.sys.mjs — Markdown → HTML, kit-markdown/page.sys.mjs — showing it in the tab (sanitized)
 │       └── utils/            fx-autoconfig loader — DO NOT EDIT
 ├── program/                  fx-autoconfig files for the Zen program folder — DO NOT EDIT
 ├── tests/                    tests run by bin/check (node): the assistant's approval policy and agent loops, the translator, the Markdown renderer

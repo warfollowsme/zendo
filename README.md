@@ -365,6 +365,12 @@ translated first, the rest as you scroll, and new content as it appears; links,
 emphasis and images stay in place inside a translated sentence. A tab where you
 translated a page goes on translating pages in that language.
 
+PDF files (from disk or the web) are translated too: the text of each page is
+gathered into paragraphs, and each paragraph's translation is drawn over it in
+the colour of the paper, so the layout and the pictures stay; the viewer's own
+toolbar and outline are left alone. A longer translation is set a little
+smaller to fit. Finding (Cmd+F) still finds the original words.
+
 By default the model is a fast one where the connection has it (a mini model,
 Haiku on Claude Code). Claude Code is the slowest to start — a couple of
 seconds for each batch of text.

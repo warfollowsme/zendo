@@ -272,6 +272,70 @@ await check("the choice of model: the saved one if connected, else the first con
   delete prefs["kit.ai.compatible-model"];
 });
 
+// ---------------------------------------------------------------- PDF paragraphs
+
+const { pdfParagraphs } = await import("../profile/chrome/resources/kit-translate/page.sys.mjs");
+// a piece of a PDF text layer: its text and box (left, top, width, font size)
+const piece = (text, x0, y0, w, size = 10) => ({ text, x0, y0, x1: x0 + w, y1: y0 + size });
+
+await check("a PDF page: lines into paragraphs, two columns", () => {
+  const paras = pdfParagraphs([
+    piece("arXiv:2001.00001v1 [cs.CV]", 10, 100, 10, 200), // up the margin
+    piece("1 Introduction", 50, 100, 70, 12),
+    piece("Automated video analysis is an increas-", 50, 120, 200),
+    piece("ingly important area of research", 50, 132, 180),
+    piece("1", 230.2, 130, 4, 6), // a superscript
+    piece(" ", 234.2, 132, 3),
+    piece("and", 237.5, 132, 12.5),
+    piece("con", 50, 144, 15),
+    piece("tent is everywhere.", 65.5, 144, 85), // one word in two pieces
+    piece("There is an urgency to develop", 60, 156, 190), // an indented first line
+    piece("new techniques.", 50, 168, 70),
+    piece("Video compression is prevalent in", 300, 120, 200), // the next column
+    piece("digital society.", 300, 132, 70),
+    piece("After a blank line.", 300, 160, 150),
+  ]);
+  assert.deepEqual(
+    paras.map(p => p.text),
+    [
+      "1 Introduction",
+      "Automated video analysis is an increasingly important area of research1 and content is everywhere.",
+      "There is an urgency to develop new techniques.",
+      "Video compression is prevalent in digital society.",
+      "After a blank line.",
+    ]
+  );
+  const [, first, second] = paras;
+  assert.deepEqual([first.x0, first.y0, first.x1, first.y1], [50, 120, 250, 154]);
+  assert.equal(first.size, 10, "the size of the text, not of the superscript");
+  assert.equal(first.pitch, 12);
+  assert.equal(first.lines, 3);
+  assert.equal(first.align, "justify");
+  assert.equal(second.x0, 50, "the box takes in the lines under the indent");
+  assert.equal(second.align, "left");
+});
+
+await check("a PDF page: list items and their hanging lines, a heading before a paragraph", () => {
+  assert.deepEqual(
+    pdfParagraphs([
+      piece("[1] Smith J (2019) A rather long title of a", 50, 300, 200),
+      piece("paper in a journal that goes on and", 62, 312, 188),
+      piece("on. J Vis 12:1–9", 62, 324, 80),
+      piece("[2] Jones K (2020) Another title", 50, 336, 150),
+    ]).map(p => p.text),
+    ["[1] Smith J (2019) A rather long title of a paper in a journal that goes on and on. J Vis 12:1–9", "[2] Jones K (2020) Another title"]
+  );
+  assert.deepEqual(
+    pdfParagraphs([
+      piece("Abstract", 50, 400, 40),
+      piece("Video tampering detection remains an open", 50, 412, 200),
+      piece("problem in digital forensics.", 50, 424, 130),
+      piece("Keywords CNN · Compression · Deep learning", 50, 436, 200),
+    ]).map(p => p.text),
+    ["Abstract", "Video tampering detection remains an open problem in digital forensics.", "Keywords CNN · Compression · Deep learning"]
+  );
+});
+
 if (failed) {
   console.error(`translator tests: ${failed} failed`);
   process.exit(1);
