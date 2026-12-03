@@ -498,6 +498,9 @@
   min-width: 0 !important;
   max-width: none !important;
   padding: 0 4px !important;
+  /* clip, not hidden: a hidden box can still be scrolled from code, and Zen's
+     scrollIntoView on a space switch slid the whole panel sideways and up */
+  overflow: clip !important;
 }
 
 :root[kit-layout] #navigator-toolbox > .kit-panel-header {
