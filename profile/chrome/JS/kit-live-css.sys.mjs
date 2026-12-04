@@ -108,7 +108,7 @@ class LiveCSS {
     this.sheets = { chrome: null, content: null }; // current data: sheets
     this.texts = { chrome: "", content: "" };
     this.mtimes = new Map(); // path → modification time
-    this.authorSheets = new Map(); // .uc.css name → current data: URL
+    this.authorSheets = new Map(); // .uc.css name → URL of its fresh version
     this.busy = false;
   }
 
@@ -200,9 +200,11 @@ class LiveCSS {
     }
   }
 
-  async reloadAuthorStyle(style) {
-    const text = await IOUtils.readUTF8(this.stylePath(style));
-    const uri = dataURI(text);
+  // The fresh file is loaded from its own chrome: URL (the query gets past the
+  // cache), not as data: — there Firefox ignores browser-only conditions such as
+  // @media (-moz-platform: macos), and the rules inside them were lost.
+  reloadAuthorStyle(style) {
+    const uri = Services.io.newURI(`${this.styleURI(style).spec}?kit=${Date.now()}`);
     const old = this.authorSheets.get(style.filename) || this.styleURI(style);
     for (const win of Services.wm.getEnumerator(null)) {
       if (style.regex.test(win.location.href)) {
@@ -251,7 +253,7 @@ class LiveCSS {
         this.mtimes.set(path, now);
         const style = styles.get(path);
         if (style) {
-          await this.reloadAuthorStyle(style);
+          this.reloadAuthorStyle(style);
         } else {
           kitChanged = true;
         }
