@@ -68,7 +68,9 @@
   };
 
   // The page's language: Firefox's language detector (CLD2, runs locally) on a
-  // sample of its text; the page's own lang attribute when that is unsure.
+  // sample of its text; the page's own lang attribute when that is unsure. It
+  // only picks the panel's "From" (the button is on every page) and the pages
+  // translated on their own.
   let detector = null;
   async function detect(s) {
     if (s.detected || s.sample === null) {
@@ -103,10 +105,14 @@
       lang: "",
       ...(data.state || { active: false, busy: false, error: "" }),
     });
+    // the panel is opening and asked for this look: it does not start anything
+    const resampled = s.resampled;
+    s.resampled = null;
+    resampled?.();
     const selected = browser === gBrowser.selectedBrowser;
     const always = t.alwaysLanguages();
-    const auto = !s.active && (s.sticky || always.length);
-    if (selected || auto) {
+    const auto = !resampled && !s.active && (s.sticky || always.length);
+    if (auto) {
       await detect(s);
     }
     if (s.url !== data.url) {
@@ -234,8 +240,6 @@
     const s = tabs.get(browser);
     if (!s || s.sample === null) {
       send(browser, "KitTranslate:Probe", {}); // a tab loaded before this window was ready
-    } else if (!s.detected) {
-      detect(s).then(updateButton);
     }
     updateButton();
   });
@@ -296,8 +300,7 @@
     const s = tabs.get(browser);
     // web pages and pages opened from disk; not about:, view-source: and the like
     const web = /^(https?|file)$/.test(browser.currentURI?.scheme || "");
-    const show = web && !!s && (s.active || !!s.error || (s.hasText && s.detected && !t.sameLanguage(s.lang, t.defaultTarget())));
-    button.hidden = !show;
+    button.hidden = !web;
     // like Firefox's: arrows while translating, the language once it is done
     const busy = !!(s?.active && s.busy);
     button.toggleAttribute("translated", !!s?.active);
@@ -312,7 +315,7 @@
         ? `Translation stopped: ${s.error}`
         : s?.active
           ? `Translated into ${t.languageName(s.to)} — click to see the original`
-          : `Translate this page${s?.lang ? ` from ${t.languageName(s.lang)}` : ""} with AI`
+          : "Translate this page with AI"
     );
     if (panel?.state === "open") {
       renderPanel();
@@ -426,14 +429,50 @@
     renderPanel();
   }
 
+  // The page's text as it is now: a page may fill itself in long after it has
+  // loaded, or change without loading (X and other single-page sites). Waits
+  // for the tab's answer, but not long.
+  function resample(browser, s) {
+    s.resampled?.();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => {
+        if (s.resampled === done) {
+          s.resampled = null;
+        }
+        resolve();
+      }, 500);
+      function done() {
+        clearTimeout(timer);
+        resolve();
+      }
+      s.resampled = done;
+      send(browser, "KitTranslate:Probe", {});
+    });
+  }
+
+  let opening = false;
   async function openPanel() {
+    if (opening) {
+      return;
+    }
     if (!panel) {
       createPanel();
     }
     const t = engine();
     panelBrowser = gBrowser.selectedBrowser;
     const s = state(panelBrowser);
-    await detect(s);
+    opening = true;
+    try {
+      if (!s.active) {
+        await resample(panelBrowser, s);
+      }
+      await detect(s);
+    } finally {
+      opening = false;
+    }
+    if (panelBrowser !== gBrowser.selectedBrowser) {
+      return; // another tab meanwhile
+    }
     const from = s.active ? s.from : s.lang;
     languageOptions(ui.from, [from]);
     if (!from) {

@@ -1129,6 +1129,15 @@ export function pageScript(env) {
     return out.slice(0, max);
   }
 
+  // For the language: the page's main part when it marks one and has text
+  // there — the menus around it are often in the reader's own language (an
+  // English post on X, in Russian menus); the whole page otherwise.
+  function pageSample(doc) {
+    const main = doc.querySelector("main, [role='main']");
+    const text = main ? sample([main]) : "";
+    return text.length >= 100 ? text : sample([doc.body]);
+  }
+
   function info() {
     const w = win();
     const doc = w?.document;
@@ -1141,7 +1150,7 @@ export function pageScript(env) {
     return {
       url: doc.URL,
       lang: pdf ? "" : doc.documentElement.getAttribute("lang") || "",
-      sample: sample(pdf ? pdfLayers(doc) : [doc.body]),
+      sample: pdf ? sample(pdfLayers(doc)) : pageSample(doc),
       state: p ? { active: true, busy: false, error: p.error, to: p.to, from: p.from, model: p.model } : null,
     };
   }

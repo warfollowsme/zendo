@@ -359,11 +359,12 @@ means default:
 Firefox's own translator is turned off (`user.js`); the translate button in the
 address bar and **Translate Selection** in the page menu translate with the
 assistant's connection instead — ChatGPT, Claude Code or an API key. The button
-shows on pages in a language other than yours; its panel picks the languages
-and the model, and **Show original** brings the page back. What is on screen is
-translated first, the rest as you scroll, and new content as it appears; links,
-emphasis and images stay in place inside a translated sentence. A tab where you
-translated a page goes on translating pages in that language.
+is on every web page; its panel guesses the page's language from what is on it
+when you open it (change it if the guess is wrong), picks the language to
+translate into and the model, and **Show original** brings the page back. What
+is on screen is translated first, the rest as you scroll, and new content as it
+appears; links, emphasis and images stay in place inside a translated sentence.
+A tab where you translated a page goes on translating pages in that language.
 
 PDF files (from disk or the web) are translated too: the text of each page is
 gathered into paragraphs, and each paragraph's translation is drawn over it in
