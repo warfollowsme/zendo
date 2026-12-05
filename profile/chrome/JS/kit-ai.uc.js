@@ -1087,7 +1087,9 @@ After editing run bin/check, then commit: in the base git add … && git commit 
       this.grants = new Map(); // a call the user allowed on a card → { tab, site } the card showed, for tab tools
       this.seenUrls = new Set(); // addresses the assistant was shown in this chat (see urlAllowed)
       this.files = []; // attachments for the next message
-      this.shareTab = true;
+      // In a private window the tab (address, title, selection) is not shared
+      // unless the person turns it on with the chip: it would go to the provider.
+      this.shareTab = !PRIVATE;
       this.accounts = {}; // provider → { label } for connected ones
       this.modelLists = {}; // provider → [{ id, name }]
       this.provider = Services.prefs.getStringPref(PREF_PROVIDER, "");
