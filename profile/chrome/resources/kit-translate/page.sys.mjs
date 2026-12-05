@@ -13,6 +13,8 @@
 // sentence is translated whole and its links stay where the words went.
 // The page's own elements and text nodes are reused, not recreated: the site's
 // scripts keep the nodes they hold, and links keep their listeners.
+// Runs with preserved line breaks can go as several pieces. Their translated
+// slices are written back into the same text nodes as each piece arrives.
 //
 // What is on screen goes first; the rest follows as the page is scrolled
 // (IntersectionObserver), and new content (MutationObserver) is translated too.
@@ -24,6 +26,104 @@
 // its lines are (pdfParagraphs below), and each paragraph's translation is
 // drawn over the picture: a box in the colour of the paper, placed and sized
 // in parts of the page, so it follows the zoom. The text layer stays as it is.
+
+// Kept together so the frame script and the reply reader use the same markup.
+export function lineTextCodec() {
+  const escape = s => s.replace(/\s+/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const entities = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: " ", "#39": "'" };
+  const unescape = s => s.replace(/&(lt|gt|amp|quot|apos|nbsp|#39);/g, (m, e) => entities[e]);
+  const lineTag = /<br\s*\/>/;
+
+  function encode(text) {
+    const breaks = [];
+    const source = text.split(/([ \t]*(?:\r\n|[\n\r\u2028\u2029])[ \t]*)/).map((part, i) => {
+      if (i % 2 === 0) {
+        return escape(part);
+      }
+      breaks.push(part);
+      return "<br/>";
+    }).join("");
+    return { source, breaks };
+  }
+
+  function decode(text, breaks) {
+    return text.split(lineTag).map((line, i) => (breaks[i - 1] ?? "") + unescape(line.trim())).join("");
+  }
+
+  // Only these pieces use t0. Each tag holds text for one slice of one existing
+  // node. Keep the slots and breaks in order so text can go back into those
+  // nodes. A reply with missing or extra markup can be retried as a whole.
+  const isLinePiece = source => source.includes("<t0>");
+  function readPiece(source, reply) {
+    const tags = /<t(\d+)>([^<]*(?:<br\s*\/>[^<]*)*)<\/t\1>|<x(\d+)\s*\/>/g;
+    const expected = [...source.matchAll(tags)];
+    const actual = [...reply.matchAll(tags)];
+    if (expected.length !== actual.length) {
+      return null;
+    }
+    const texts = [];
+    let end = 0;
+    for (const [i, match] of actual.entries()) {
+      const [tag, slot, text, fixed] = match;
+      const [, expectedSlot, expectedText, expectedFixed] = expected[i];
+      if (reply.slice(end, match.index).trim() || slot !== expectedSlot || fixed !== expectedFixed) {
+        return null;
+      }
+      if (slot !== undefined) {
+        const lines = text.split(lineTag);
+        const original = expectedText.split(lineTag);
+        if (/[\r\n\u2028\u2029]/.test(text) || lines.length !== original.length ||
+            lines.some((line, n) => Boolean(line.trim()) !== Boolean(original[n].trim()))) {
+          return null;
+        }
+        texts.push(text);
+      }
+      end = match.index + tag.length;
+    }
+    return reply.slice(end).trim() ? null : texts;
+  }
+  return { escape, unescape, encode, decode, isLinePiece, readPiece };
+}
+
+// Work in original text offsets. Markup is added after slicing, so a piece
+// can end inside the text of a link without leaving a tag open.
+export function splitLineText(text, limit) {
+  if (text.length <= limit) {
+    return [text.length];
+  }
+  const ends = re => Array.from(text.matchAll(re), m => m.index + m[0].length);
+  const sentences = new Intl.Segmenter(undefined, { granularity: "sentence" });
+  const choices = [
+    ends(/(?:\r\n|[\n\u2028\u2029]|\r(?!\n))(?:[ \t]*(?:\r\n|[\n\u2028\u2029]|\r(?!\n)))+/g),
+    Array.from(sentences.segment(text), s => s.index + s.segment.length),
+    ends(/\s+/g),
+  ].map(ends => ({ ends, i: 0 }));
+  const cuts = [];
+  let start = 0;
+  while (start + limit < text.length) {
+    let end = start + limit;
+    for (const choice of choices) {
+      while (choice.ends[choice.i] <= end) {
+        choice.i++;
+      }
+      const cut = choice.ends[choice.i - 1];
+      if (cut > start) {
+        end = cut;
+        break;
+      }
+    }
+    // Keep CRLF and surrogate pairs together even in an unbroken run.
+    if (/^(?:\r\n|[\uD800-\uDBFF][\uDC00-\uDFFF])$/.test(text.slice(end - 1, end + 1))) {
+      end++;
+    }
+    cuts.push(end);
+    start = end;
+  }
+  if (start < text.length) {
+    cuts.push(text.length);
+  }
+  return cuts;
+}
 
 // A PDF page's text layer — its pieces of text in the order of the page's
 // content, each with its box in pixels — into paragraphs: pieces side by side
@@ -150,6 +250,8 @@ export function pageScript(env) {
   const LETTER = /\p{L}/u;
   const FIRST_CHARS = 900; // the first batches are small: the screen fills sooner
   const BATCH_CHARS = 2400;
+  const LINE_CHARS = 1000; // the amount of text before each piece can be shown
+  const LINE_BATCH_CHARS = 18000; // keep the context of a long post in one request
   const BATCH_SEGMENTS = 50;
   const PARALLEL = 3; // batches on their way at once
   const CACHE_SIZE = 3000; // per language, for every page of the tab
@@ -224,19 +326,50 @@ export function pageScript(env) {
     return false;
   }
 
-  const escapeText = s => s.replace(/\s+/g, " ").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const ENTITIES = { lt: "<", gt: ">", amp: "&", quot: '"', apos: "'", nbsp: " ", "#39": "'" };
-  const unescapeText = s => s.replace(/&(lt|gt|amp|quot|apos|nbsp|#39);/g, (m, e) => ENTITIES[e]);
+  function ownerOf(p, node) {
+    for (let n = node; n && n !== p.doc.body; n = n.parentNode) {
+      const owner = p.owner.get(n);
+      if (owner) {
+        return owner;
+      }
+    }
+    return null;
+  }
+
+  function hasOwnedDescendant(p, parent) {
+    for (let n = parent.firstChild; n; n = n.nextSibling) {
+      if (p.owner.has(n) || (n.nodeType === ELEMENT && hasOwnedDescendant(p, n))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  const { escape: escapeText, unescape: unescapeText, encode, decode, readPiece } = env.lineTextCodec();
+  const BREAK = /[\r\n\u2028\u2029]/;
+  const fixedInline = node => opaque(node) || !LETTER.test(node.textContent);
+
+  function keepsBreaks(node) {
+    try {
+      const style = node.ownerDocument.defaultView.getComputedStyle(node.parentNode);
+      return /^(preserve|preserve-breaks|break-spaces)$/.test(style.whiteSpaceCollapse) ||
+        /^(pre|pre-wrap|pre-line|break-spaces)$/.test(style.whiteSpace);
+    } catch (e) {
+      return false;
+    }
+  }
 
   function serialize(nodes, seg) {
     let out = "";
     for (const node of nodes) {
       if (node.nodeType === TEXT) {
-        out += escapeText(node.nodeValue);
+        const text = node.nodeValue;
+        seg.lineText ||= (BREAK.test(text) || text.length > LINE_CHARS) && keepsBreaks(node);
+        out += escapeText(text);
       } else if (node.nodeType === ELEMENT) {
         const n = seg.map.length;
         seg.map.push(node);
-        if (opaque(node) || !LETTER.test(node.textContent)) {
+        if (fixedInline(node)) {
           seg.kinds.push("x");
           out += `<x${n}/>`;
         } else {
@@ -246,6 +379,78 @@ export function pageScript(env) {
       }
     }
     return out;
+  }
+
+  // Collect offsets into the original nodes. A fixed inline element takes
+  // one position, and collapsed newlines should not count as paragraph ends.
+  function makeLinePieces(parent, nodes) {
+    const group = { parent, nodes, pieces: [], texts: [], sent: false };
+    const spans = [];
+    let text = "";
+    function walk(nodes) {
+      for (const node of nodes) {
+        if (node.nodeType === TEXT && node.nodeValue) {
+          const original = node.nodeValue;
+          const preserve = keepsBreaks(node);
+          const entry = { node, original, value: original, slices: [] };
+          group.texts.push(entry);
+          spans.push({ start: text.length, entry, preserve });
+          text += preserve ? original : original.replace(/[\r\n\u2028\u2029]/g, " ");
+        } else if (node.nodeType === ELEMENT) {
+          if (fixedInline(node)) {
+            spans.push({ start: text.length });
+            text += "\uFFFC";
+          } else {
+            walk(kids(node));
+          }
+        }
+      }
+    }
+    walk(nodes);
+
+    let i = 0;
+    let start = 0;
+    for (const end of env.splitLineText(text, LINE_CHARS)) {
+      const slots = [];
+      let tagNumber = 1;
+      let source = "";
+      let words = false;
+      while (i < spans.length && spans[i].start < end) {
+        const span = spans[i];
+        const { entry } = span;
+        const spanEnd = spans[i + 1]?.start ?? text.length;
+        if (entry) {
+          const original = entry.original.slice(Math.max(0, start - span.start), end - span.start);
+          // Keep the whitespace at a piece boundary locally. Inside a piece,
+          // tell the model about breaks even when they border an inline tag.
+          const leading = original.match(span.preserve && span.start > start ? /^[ \t]*/ : /^\s*/)[0];
+          const rest = original.slice(leading.length);
+          const trailing = rest.match(span.preserve && spanEnd < end ? /[ \t]*$/ : /\s*$/)[0];
+          const body = rest.slice(0, rest.length - trailing.length);
+          const slice = { entry, text: original, leading, trailing };
+          entry.slices.push(slice);
+          if (body) {
+            const encoded = span.preserve ? encode(body) : { source: escapeText(body), breaks: [] };
+            const n = slots.length ? tagNumber++ : 0;
+            slice.breaks = encoded.breaks;
+            slots.push(slice);
+            source += `<t${n}>${encoded.source}</t${n}>`;
+            words ||= LETTER.test(body);
+          }
+        } else {
+          source += `<x${tagNumber++}/>`;
+        }
+        if (spanEnd > end) {
+          break;
+        }
+        i++;
+      }
+      if (words) {
+        group.pieces.push({ group, parent, slots, source, state: "new", tries: 0 });
+      }
+      start = end;
+    }
+    return group;
   }
 
   // A run of text and inline elements → a segment, if it has words.
@@ -263,15 +468,18 @@ export function pageScript(env) {
     if (!nodes.length) {
       return;
     }
-    const seg = { parent, nodes, map: [null], kinds: [null], state: "new", tries: 0, undo: null };
+    const seg = { parent, nodes, map: [null], kinds: [null], state: "new", tries: 0, undo: null, lineText: false };
     seg.source = serialize(nodes, seg).replace(/\s+/g, " ").trim();
     if (!LETTER.test(seg.source.replace(/<[^>]*>|&\w+;/g, ""))) {
       return;
     }
+    const owner = seg.lineText ? makeLinePieces(parent, nodes) : seg;
     for (const node of nodes) {
-      p.owner.set(node, seg);
+      p.owner.set(node, owner);
     }
-    out.push(seg);
+    for (const piece of owner.pieces || [seg]) {
+      out.push(piece);
+    }
   }
 
   // deep — into the blocks inside too; otherwise only the container's own runs
@@ -287,11 +495,15 @@ export function pageScript(env) {
       } else if (node.nodeType === TEXT) {
         run.push(node);
       } else if (node.nodeType === ELEMENT) {
-        if (flowing(node)) {
+        const inline = flowing(node);
+        const overlaps = inline && hasOwnedDescendant(p, node);
+        if (inline && !overlaps) {
           run.push(node);
         } else {
           flush();
-          if (deep && !opaque(node)) {
+          // A separate scan already owns part of this inline subtree. Look
+          // inside for free runs without taking the entire element.
+          if ((deep || overlaps) && !opaque(node)) {
             scan(p, node, out, deep);
           }
         }
@@ -301,6 +513,9 @@ export function pageScript(env) {
   }
 
   function collect(p, container, deep = true) {
+    if (ownerOf(p, container)) {
+      return; // the run that owns this subtree can already translate it
+    }
     flowMemo = new WeakMap(); // styles may have changed since the last time
     const found = [];
     scan(p, container, found, deep);
@@ -359,6 +574,41 @@ export function pageScript(env) {
   }
 
   const textNodes = list => list.filter(n => n.nodeType === TEXT);
+
+  function applyLinePiece(p, seg, translation) {
+    const { group, slots } = seg;
+    if (!group.parent.isConnected || group.nodes.some(n => n.parentNode !== group.parent) ||
+        slots.some(({ entry }) => !group.parent.contains(entry.node) || entry.node.nodeValue !== entry.value)) {
+      return false;
+    }
+    const texts = readPiece(seg.source, translation);
+    if (!texts) {
+      return false;
+    }
+    p.applied.add(group); // keep the position of its first applied piece
+    for (const [i, slice] of slots.entries()) {
+      slice.text = slice.leading + decode(texts[i], slice.breaks) + slice.trailing;
+      const { entry } = slice;
+      // Other slices of this node may have arrived in another order. Use the
+      // original text for anything still waiting or left out of the reply.
+      const value = entry.slices.map(s => s.text).join("");
+      if (value !== entry.value) {
+        entry.node.nodeValue = value;
+        entry.value = value;
+      }
+    }
+    return true;
+  }
+
+  function restoreLines(group, rewritten) {
+    for (const { node, original, value } of group.texts) {
+      // A site may change one node in the run while other nodes still contain
+      // translations. Restore those other nodes before scanning the run again.
+      if (original !== value && node.nodeValue === value && !rewritten?.has(node)) {
+        node.nodeValue = original;
+      }
+    }
+  }
 
   function apply(seg, translation) {
     const { parent, nodes } = seg;
@@ -432,6 +682,10 @@ export function pageScript(env) {
   }
 
   function restore(seg) {
+    if (seg.pieces) {
+      restoreLines(seg);
+      return;
+    }
     const undo = seg.undo;
     if (!undo) {
       return;
@@ -599,10 +853,10 @@ export function pageScript(env) {
     for (const seg of entry.segs) {
       set?.delete(seg);
       p.queue.delete(seg);
+      p.applied.delete(seg);
       seg.state = "gone";
       seg.undo = null;
     }
-    p.applied = p.applied.filter(seg => seg.entry !== entry);
     entry.overlay.remove();
   }
 
@@ -832,13 +1086,14 @@ export function pageScript(env) {
       active: true,
       paused: false,
       error: "",
-      owner: new WeakMap(), // a segment's top nodes → the segment
+      owner: new WeakMap(), // top nodes of a segment or line group → their owner
       byAnchor: new WeakMap(), // a segment's parent → its segments
       visible: new WeakSet(), // parents on screen or near it
       churn: new WeakMap(), // parent → times the page rewrote its translation
       queue: new Set(), // segments to send, on screen or near it
       batches: new Map(), // id → segments, on their way
-      applied: [],
+      contextBatch: null, // one extended request at a time, leaving room for regular batches
+      applied: new Set(), // segments and line groups in the order they were applied
       dirty: new Map(), // container to look at again → deep (see scan)
       timer: 0,
       sent: 0,
@@ -902,17 +1157,31 @@ export function pageScript(env) {
   }
 
   function finish(p, seg, translation) {
+    if (seg.group) {
+      // Process any page writes before discarding records from our own writes.
+      const records = p.mo.takeRecords();
+      if (records.length) {
+        onMutate(p, records);
+      }
+      if (seg.state === "gone") {
+        return;
+      }
+    }
     remember(p, seg.source, translation);
     let ok = false;
     try {
-      ok = seg.pdf ? applyPdf(p, seg, translation) : apply(seg, translation);
+      if (seg.group) {
+        ok = applyLinePiece(p, seg, translation);
+      } else {
+        ok = seg.pdf ? applyPdf(p, seg, translation) : apply(seg, translation);
+      }
     } catch (e) {
       console.error("kit-translate:", e);
     }
     p.mo.takeRecords(); // our own changes are not the page's
     seg.state = ok ? "done" : "gone";
-    if (ok) {
-      p.applied.push(seg);
+    if (ok && !seg.group) {
+      p.applied.add(seg);
     }
   }
 
@@ -930,44 +1199,83 @@ export function pageScript(env) {
     if (!p.paused && p.queue.size && p.batches.size < PARALLEL) {
       // the nearest to the screen first, top to bottom
       const height = p.win.innerHeight;
-      const order = [...p.queue]
-        .map(seg => {
-          let r = seg.parent.getBoundingClientRect();
-          if (seg.pdf) {
-            // a paragraph's place on its page
-            r = { top: r.top + seg.box.y0 * r.height, bottom: r.top + seg.box.y1 * r.height };
-          }
-          return { seg, away: r.bottom < 0 ? -r.bottom : r.top > height ? r.top - height : 0, top: r.top };
-        })
-        .sort((a, b) => a.away - b.away || a.top - b.top);
+      const seen = new Set();
+      const order = [];
+      for (const seg of p.queue) {
+        const { group } = seg;
+        if (group && seen.has(group)) {
+          continue;
+        }
+        // Keep all queued pieces of a run together, in original order even
+        // when a missing piece is retried.
+        const parts = group ? group.pieces.filter(piece => p.queue.has(piece)) : [seg];
+        const size = parts.reduce((total, piece) => total + piece.source.length, 0);
+        const extended = group && (size > BATCH_CHARS || parts.length > BATCH_SEGMENTS);
+        if (group) {
+          seen.add(group);
+        }
+        let r = seg.parent.getBoundingClientRect();
+        if (seg.pdf) {
+          // a paragraph's place on its page
+          r = { top: r.top + seg.box.y0 * r.height, bottom: r.top + seg.box.y1 * r.height };
+        }
+        order.push({ seg, parts, size, extended, away: r.bottom < 0 ? -r.bottom : r.top > height ? r.top - height : 0, top: r.top });
+      }
+      order.sort((a, b) => a.away - b.away || a.top - b.top);
       let i = 0;
       while (i < order.length && p.batches.size < PARALLEL) {
         const limit = p.sent < 2 ? FIRST_CHARS : BATCH_CHARS;
         const batch = [];
         let chars = 0;
+        let contextGroup = null;
         while (i < order.length && batch.length < BATCH_SEGMENTS) {
-          const seg = order[i].seg;
-          if (batch.length && chars + seg.source.length > limit) {
+          const { seg, parts, size, extended } = order[i];
+          if (p.contextBatch && (extended || p.contextBatch.group === seg.group)) {
+            i++;
+            continue; // use the other slots for regular requests
+          }
+          if (batch.length && (extended || chars + size > limit || batch.length + parts.length > BATCH_SEGMENTS)) {
             break;
           }
           i++;
           if (!seg.parent.isConnected) {
-            seg.state = "gone";
-            p.queue.delete(seg);
+            for (const part of parts) {
+              part.state = "gone";
+              p.queue.delete(part);
+            }
             continue;
           }
-          batch.push(seg);
-          chars += seg.source.length;
+          if (extended) {
+            contextGroup = seg.group;
+            // A whole run has its own request unless it exceeds this cap.
+            // Stop only between pieces so each reply can still stream.
+            for (const part of parts) {
+              if (batch.length >= BATCH_SEGMENTS || (batch.length && chars + part.source.length > LINE_BATCH_CHARS)) {
+                break;
+              }
+              batch.push(part);
+              chars += part.source.length;
+            }
+            break;
+          }
+          batch.push(...parts);
+          chars += size;
         }
         if (!batch.length) {
           continue;
         }
         const id = ++batchCounter;
+        if (contextGroup) {
+          p.contextBatch = { id, group: contextGroup };
+        }
         p.batches.set(id, batch);
         batchPages.set(id, p);
         p.sent++;
         for (const seg of batch) {
           seg.state = "pending";
+          if (seg.group) {
+            seg.group.sent = true; // a retry or failed reply must still count toward churn
+          }
           p.queue.delete(seg);
         }
         env.send("KitTranslate:Batch", {
@@ -994,16 +1302,21 @@ export function pageScript(env) {
     if (!p.active) {
       return;
     }
+    const lineChanges = new Map();
+    const changed = (group, node) => {
+      if (!lineChanges.has(group)) {
+        lineChanges.set(group, new Set());
+      }
+      if (node) {
+        lineChanges.get(group).add(node);
+      }
+    };
     for (let k = 0; k < records.length; k++) {
       const r = records[k];
-      let seg = null;
-      for (let n = r.target; n && n !== p.doc.body; n = n.parentNode) {
-        seg = p.owner.get(n);
-        if (seg) {
-          break;
-        }
-      }
-      if (seg) {
+      const seg = ownerOf(p, r.target);
+      if (seg?.pieces) {
+        changed(seg, r.type === "characterData" ? r.target : null);
+      } else if (seg) {
         if (seg.state === "pending" || seg.state === "done") {
           seg.undo = null;
           seg.state = "gone";
@@ -1024,6 +1337,35 @@ export function pageScript(env) {
           }
         }
       }
+      if (r.type === "childList") {
+        for (let k2 = 0; k2 < r.removedNodes.length; k2++) {
+          const owner = p.owner.get(r.removedNodes[k2]);
+          if (owner?.pieces) {
+            changed(owner, null);
+          }
+        }
+      }
+    }
+    for (const [group, rewritten] of lineChanges) {
+      const applied = p.applied.delete(group);
+      if (applied) {
+        restoreLines(group, rewritten);
+      }
+      const set = p.byAnchor.get(group.parent);
+      for (const piece of group.pieces) {
+        piece.state = "gone";
+        p.queue.delete(piece);
+        set?.delete(piece);
+      }
+      const times = (p.churn.get(group.parent) || 0) + Number(group.sent || applied);
+      p.churn.set(group.parent, times);
+      if (times <= CHURN_LIMIT) {
+        group.nodes.forEach(node => p.owner.delete(node));
+        markDirty(p, group.parent, false);
+      }
+    }
+    if (lineChanges.size) {
+      p.mo.takeRecords(); // these restores are ours, too
     }
     if (p.dirty.size && !p.timer) {
       p.timer = env.setTimeout(() => rescan(p), RESCAN_MS);
@@ -1083,6 +1425,9 @@ export function pageScript(env) {
   }
 
   function stop(p) {
+    if ([...p.applied].some(seg => seg.pieces)) {
+      onMutate(p, p.mo.takeRecords());
+    }
     p.active = false;
     p.io.disconnect();
     p.mo.disconnect();
@@ -1092,14 +1437,14 @@ export function pageScript(env) {
     }
     p.batches.clear();
     p.queue.clear();
-    for (const seg of p.applied.reverse()) {
+    for (const seg of [...p.applied].reverse()) {
       try {
         restore(seg);
       } catch (e) {
         console.error("kit-translate:", e);
       }
     }
-    p.applied = [];
+    p.applied.clear();
     for (const entry of p.pdfPages.values()) {
       entry.dropped = true;
       entry.overlay.remove();
@@ -1269,6 +1614,9 @@ export function pageScript(env) {
       return;
     }
     p.batches.delete(id);
+    if (p.contextBatch?.id === id) {
+      p.contextBatch = null;
+    }
     if (!p.active) {
       return;
     }

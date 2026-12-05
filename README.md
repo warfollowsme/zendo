@@ -364,6 +364,11 @@ when you open it (change it if the guess is wrong), picks the language to
 translate into and the model, and **Show original** brings the page back. What
 is on screen is translated first, the rest as you scroll, and new content as it
 appears; links, emphasis and images stay in place inside a translated sentence.
+When a page displays line breaks within text, the translation keeps them. Long
+runs of that text are translated in pieces, with cuts at paragraph or sentence
+ends where possible. Pieces of the same text share a request when they fit, so
+the model sees their context. Each piece appears as it arrives, and **Show
+original** also works while the translation is still coming in.
 A tab where you translated a page goes on translating pages in that language.
 
 PDF files (from disk or the web) are translated too: the text of each page is

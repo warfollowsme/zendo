@@ -19,6 +19,9 @@ import {
   connected as apiConnected,
   models as apiModels,
 } from "chrome://userchrome/content/kit-ai/api.sys.mjs";
+import { lineTextCodec } from "chrome://userchrome/content/kit-translate/page.sys.mjs";
+
+const { isLinePiece, readPiece } = lineTextCodec();
 
 export const PREF_MODEL = "kit.translate.model"; // "provider:model", empty — the first connected one
 export const PREF_TO = "kit.translate.to"; // target language, empty — guessed (defaultTarget)
@@ -102,7 +105,7 @@ export function setAlways(code, on) {
 
 // ---------------------------------------------------------------- prompts
 
-export function pagePrompt({ to, from, title, host }) {
+export function pagePrompt({ to, from, title, host, linePieces }) {
   const target = languageName(to);
   const page = [title ? `"${title}"` : "", host ? `on ${host}` : ""].filter(Boolean).join(" ");
   return [
@@ -115,6 +118,11 @@ export function pagePrompt({ to, from, title, host }) {
     "Rules:",
     "- Inside a segment, <t1>…</t1> marks a link or emphasis and <x2/> stands for an image, code or a line break. Translate the words inside <t…> tags as well, and keep every tag with its number around the words it marks in your translation. Don't add, drop or renumber tags.",
     "- Every tag of a segment must be in its translation, even when you rebuild the sentence: <s1><t1>Machine translation</t1> is the use of <t2>software</t2>.</s1> comes back as <s1><t1>…</t1> … <t2>…</t2>.</s1>, the bold term still in <t1>.",
+    ...(linePieces ? [
+      "- A piece with <t0> has numbered slots for text that must stay in place. Keep its <tN>…</tN> and <xN/> tags in the same order, with all translated text inside its slots.",
+      "- In these pieces, <br/> is a line break. Keep each <br/> in its slot between the corresponding translated lines, and write the whole reply segment on one line.",
+      "- Read consecutive pieces in context and keep the tone, terms and references consistent across them.",
+    ] : []),
     `- Write natural ${target}, the way a native speaker would put it, keeping the meaning, tone and register. Short segments are mostly buttons, menu items and headings: translate them as such.`,
     "- Leave names of people, brands and products, code, file names, URLs, e-mail addresses, numbers and units as they are, unless they have a common translated form.",
     `- A segment that is already in ${target}, or has nothing to translate, comes back unchanged.`,
@@ -139,9 +147,10 @@ export function batchInput(segments) {
 // Picks the segments out of the reply as it streams in. onSegment(index, text)
 // is called once for each segment whose closing tag has arrived.
 export class SegmentReader {
-  constructor(count, onSegment) {
+  constructor(count, onSegment, accepts = () => true) {
     this.count = count;
     this.onSegment = onSegment;
+    this.accepts = accepts;
     this.text = "";
     this.pos = 0;
     this.got = new Set();
@@ -171,7 +180,7 @@ export class SegmentReader {
 
   take(index, text) {
     text = text.trim();
-    if (index >= 0 && index < this.count && !this.got.has(index) && text) {
+    if (index >= 0 && index < this.count && !this.got.has(index) && text && this.accepts(index, text)) {
       this.got.add(index);
       this.onSegment(index, text);
     }
@@ -503,17 +512,22 @@ export async function translateSegments({ win, choice, to, from, title, host, se
   if (!todo.length) {
     return [];
   }
-  const reader = new SegmentReader(todo.length, (n, translation) => {
-    const i = todo[n];
-    remember(to, segments[i], translation);
-    onSegment(i, translation);
-  });
+  const sources = todo.map(i => segments[i]);
+  const reader = new SegmentReader(
+    todo.length,
+    (n, translation) => {
+      const i = todo[n];
+      remember(to, segments[i], translation);
+      onSegment(i, translation);
+    },
+    (n, translation) => !isLinePiece(sources[n]) || readPiece(sources[n], translation) !== null
+  );
   await gate(choice.provider).run(() =>
     complete({
       win,
       ...choice,
-      instructions: pagePrompt({ to, from, title, host }),
-      input: batchInput(todo.map(i => segments[i])),
+      instructions: pagePrompt({ to, from, title, host, linePieces: sources.some(isLinePiece) }),
+      input: batchInput(sources),
       onText: chunk => reader.push(chunk),
       signal,
     })
