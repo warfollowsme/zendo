@@ -101,6 +101,16 @@ check("unsafe addresses are dropped", () => {
   assert.equal(md("![i](data:text/html,x)"), "<p>i</p>");
 });
 
+check("long malformed links and space-filled headings render quickly", () => {
+  const line = "[x".repeat(32000) + " <kbd>&</kbd>";
+  const heading = `Before${" ".repeat(32000)}after`;
+  const start = performance.now();
+  const html = md(`${line}\n\n## ${heading} ###\n\n**Next paragraph**`);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 1000, `rendering took ${Math.round(elapsed)} ms`);
+  assert.equal(html, `<p>${"[x".repeat(32000)} &lt;kbd&gt;&amp;&lt;/kbd&gt;</p>\n<h2>${heading}</h2>\n<p><strong>Next paragraph</strong></p>`);
+});
+
 check("line breaks", () => {
   assert.equal(md("a  \nb\\\nc"), "<p>a<br>\nb<br>\nc</p>");
 });

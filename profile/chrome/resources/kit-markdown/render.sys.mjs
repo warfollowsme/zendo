@@ -14,7 +14,7 @@ export function renderMarkdown(source) {
   const esc = s => String(s).replace(/[&<>"]/g, c => ESC[c]);
 
   const FENCE = /^( {0,3})(`{3,}|~{3,})(.*)$/;
-  const ATX = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?[ \t]*$/;
+  const ATX = /^ {0,3}(#{1,6})(?=[ \t]|$)/;
   const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
   const LIST = /^( {0,3})([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*))?$/;
   const QUOTE = /^ {0,3}> ?(.*)$/;
@@ -51,6 +51,29 @@ export function renderMarkdown(source) {
 
   const startsBlock = line =>
     FENCE.test(line) || ATX.test(line) || HR.test(line) || QUOTE.test(line) || LIST.test(line);
+
+  function headingText(line, start) {
+    // Scan the edges once so spaces inside a heading never trigger backtracking.
+    const space = c => c === " " || c === "\t";
+    let end = line.length;
+    while (start < end && space(line[start])) {
+      start++;
+    }
+    while (end > start && space(line[end - 1])) {
+      end--;
+    }
+    let hashes = end;
+    while (hashes > start && line[hashes - 1] === "#") {
+      hashes--;
+    }
+    if (hashes < end && (hashes === start || space(line[hashes - 1]))) {
+      end = hashes;
+      while (end > start && space(line[end - 1])) {
+        end--;
+      }
+    }
+    return line.slice(start, end);
+  }
 
   function htmlStart(line, inParagraph) {
     if (/^ {0,3}<!--/.test(line)) {
@@ -145,7 +168,7 @@ export function renderMarkdown(source) {
       }
       if ((m = line.match(ATX))) {
         flush();
-        push({ type: "h", level: m[1].length, text: (m[2] || "").replace(/(?:^|[ \t]+)#+$/, "") });
+        push({ type: "h", level: m[1].length, text: headingText(line, m[0].length) });
         i++;
         continue;
       }
@@ -307,6 +330,10 @@ export function renderMarkdown(source) {
 
   // ------------------------------------------------------------------ inlines
 
+  // Inline markup can scan ahead from every opener. Keep oversized blocks
+  // literal so an unclosed link on a long line cannot stall the viewer.
+  const INLINE_LIMIT = 8192;
+
   function closeTicks(text, from, n) {
     const run = "`".repeat(n);
     for (let k = text.indexOf(run, from); k >= 0; k = text.indexOf(run, k + 1)) {
@@ -422,6 +449,9 @@ export function renderMarkdown(source) {
   const plain = text => text.replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`~]|\\(?=[!-/:-@[-`{-~])/g, "");
 
   function inline(text, inLink = false) {
+    if (text.length > INLINE_LIMIT) {
+      return esc(text);
+    }
     const slots = [];
     const keep = html => `\u0001${slots.push(html) - 1}\u0002`;
     const at = re => {
@@ -533,7 +563,7 @@ export function renderMarkdown(source) {
       case "p":
         return `<p>${inline(n.text)}</p>`;
       case "h": {
-        const id = slug(n.text);
+        const id = n.text.length <= INLINE_LIMIT ? slug(n.text) : "";
         return `<h${n.level}${id ? ` id="${esc(id)}"` : ""}>${inline(n.text)}</h${n.level}>`;
       }
       case "code":
