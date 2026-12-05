@@ -12,6 +12,10 @@
   if (!window.gBrowser || !box || document.getElementById("kit-urlbar-title")) {
     return;
   }
+  // Little Zen shows the site's address centered in its bar itself: no caption over it
+  if (document.documentElement.hasAttribute("zen-little-window")) {
+    return;
+  }
   const title = document.createElementNS("http://www.w3.org/1999/xhtml", "span");
   title.id = "kit-urlbar-title";
   box.append(title);

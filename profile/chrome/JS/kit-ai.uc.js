@@ -3043,6 +3043,12 @@ After editing run bin/check, then commit: in the base git add … && git commit 
   let panel;
 
   function init() {
+    // A Little Zen window has no layout, so nowhere to show the panel: no
+    // assistant there at all — a hidden one would still hear the voice key,
+    // send what it heard and pick up the chat to resume after a restart.
+    if (document.documentElement.hasAttribute("zen-little-window")) {
+      return;
+    }
     try {
       ({ KitAI } = ChromeUtils.importESModule("chrome://userscripts/content/kit-ai.sys.mjs"));
       panel = new Panel();

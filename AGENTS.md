@@ -194,7 +194,8 @@ the Settings panel.
 - The UI is in English and uses Zen's font: don't set `font-family`/`font:`
   (except `font: inherit` on buttons and inputs), don't use a monospace font.
 - All layout styles go under `:root[kit-layout]`: if the script is turned
-  off, Zen looks as usual.
+  off, Zen looks as usual. Site popups and Little Zen windows
+  (`:root[zen-little-window]`) get no layout and stay as Zen builds them.
 
 ## Finding selectors and variables
 

@@ -944,7 +944,10 @@
     // Site popups (Google sign-in, OAuth, payment) get no layout:
     // Zen hides the panels in them, and the moved window buttons would be invisible,
     // leaving no way to close the window. Keep them as regular Zen windows.
-    if (document.documentElement.hasAttribute("popup-window") || !window.toolbar.visible) {
+    // Little Zen windows neither: Zen builds their one bar itself (window buttons,
+    // address, "Open in space"), with no tabs and no panels to arrange.
+    const root = document.documentElement;
+    if (root.hasAttribute("popup-window") || root.hasAttribute("zen-little-window") || !window.toolbar.visible) {
       return;
     }
     browserBox = document.getElementById("browser");
