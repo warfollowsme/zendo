@@ -52,30 +52,35 @@ function register() {
     try {
       const info = protocols.getProtocolHandlerInfo(scheme);
       const current = info.preferredApplicationHandler;
-      if (current && current.name !== NAME) {
-        continue; // the user picked another handler
-      }
-      if (current instanceof Ci.nsIWebHandlerApp && current.uriTemplate === template) {
-        continue;
-      }
       const apps = info.possibleApplicationHandlers;
-      for (let i = apps.length - 1; i >= 0; i--) {
-        if (apps.queryElementAt(i, Ci.nsIHandlerApp).name === NAME) {
-          apps.removeElementAt(i);
+      let gatewayApp = null;
+      let changed = false;
+      // The chooser can offer our app even when another action is preferred.
+      for (const app of [current, ...apps.enumerate(Ci.nsIHandlerApp)]) {
+        if (app instanceof Ci.nsIWebHandlerApp && app.name === NAME) {
+          gatewayApp ??= app;
+          if (app.uriTemplate !== template) {
+            app.uriTemplate = template;
+            changed = true;
+          }
         }
       }
-      const app = Cc["@mozilla.org/uriloader/web-handler-app;1"].createInstance(Ci.nsIWebHandlerApp);
-      app.name = NAME;
-      app.uriTemplate = template;
-      apps.appendElement(app);
-      info.preferredApplicationHandler = app;
-      if (!current) {
-        // First time: open links right away. Later the user's choice
-        // ("Always ask" in Settings → Applications) is kept.
+      if (!current && !handlers.exists(info)) {
+        // A stored action can have no preferred app. Set the default only on first run.
+        if (!gatewayApp) {
+          gatewayApp = Cc["@mozilla.org/uriloader/web-handler-app;1"].createInstance(Ci.nsIWebHandlerApp);
+          gatewayApp.name = NAME;
+          gatewayApp.uriTemplate = template;
+          apps.appendElement(gatewayApp);
+        }
+        info.preferredApplicationHandler = gatewayApp;
         info.preferredAction = Ci.nsIHandlerInfo.useHelperApp;
         info.alwaysAskBeforeHandling = false;
+        changed = true;
       }
-      handlers.store(info);
+      if (changed) {
+        handlers.store(info);
+      }
     } catch (e) {
       console.error(`kit-ipfs: ${scheme}:`, e);
     }
