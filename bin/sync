@@ -40,6 +40,17 @@ done <<EOF
 $(cd "$KIT_SKEL" && find . -type f ! -name '._*' ! -name .DS_Store | sort)
 EOF
 
+# ---- retire the old default translate-button mod
+
+# The AI translator supplies its own button. Keep the import if the personal
+# layer still supplies a mod of that name.
+if ! kit_file mods translate-button >/dev/null &&
+   [ -f "$ZENDO_USER/current/mods.css" ] &&
+   grep -qxF '@import url("mods/translate-button.css");' "$ZENDO_USER/current/mods.css"; then
+  ZENDO_USER="$ZENDO_USER" "$KIT_ROOT/bin/mod" off translate-button >/dev/null ||
+    warn "Could not remove the retired translate-button mod from $ZENDO_USER/current/mods.css"
+fi
+
 # ---- links
 
 # link_to SRC DEST — DEST becomes a link to SRC; foreign files are left alone
