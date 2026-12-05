@@ -21,9 +21,9 @@ import {
 } from "chrome://userchrome/content/kit-ai/api.sys.mjs";
 import { lineTextCodec } from "chrome://userchrome/content/kit-translate/page.sys.mjs";
 
-const { isLinePiece, readPiece } = lineTextCodec();
+const { isLinePiece, readPiece, readInline } = lineTextCodec();
 
-export const PREF_MODEL = "kit.translate.model"; // "provider:model", empty — the first connected one
+export const PREF_MODEL = "kit.translate.model"; // "provider:model", empty — a default for manual translation
 export const PREF_TO = "kit.translate.to"; // target language, empty — guessed (defaultTarget)
 export const PREF_ALWAYS = "kit.translate.always"; // languages translated on their own, "en,de"
 
@@ -277,18 +277,20 @@ export function defaultModel(provider, models) {
   return models.find(m => FAST.test(m.id))?.id || assistant || models[0]?.id || "";
 }
 
-// The model chosen for translating, { provider, model } — or null when the
-// assistant has no connection at all.
-export async function currentChoice(win, connected) {
+export function modelChoice(value) {
+  const cut = value.indexOf(":");
+  return cut > 0 ? { provider: value.slice(0, cut), model: value.slice(cut + 1) } : null;
+}
+
+// Used to show a default in the panel. Automatic starts require a saved choice.
+export async function currentChoice(win, connected, { savedOnly = false } = {}) {
   connected ??= await connectedProviders();
-  if (!connected.length) {
-    return null;
+  const saved = modelChoice(Services.prefs.getStringPref(PREF_MODEL, ""));
+  if (saved?.model && connected.includes(saved.provider)) {
+    return saved;
   }
-  const saved = Services.prefs.getStringPref(PREF_MODEL, "");
-  const cut = saved.indexOf(":");
-  const provider = cut > 0 ? saved.slice(0, cut) : "";
-  if (connected.includes(provider) && saved.slice(cut + 1)) {
-    return { provider, model: saved.slice(cut + 1) };
+  if (savedOnly || !connected.length) {
+    return null;
   }
   const first = connected[0];
   return { provider: first, model: defaultModel(first, await providerModels(win, first)) };
@@ -520,7 +522,11 @@ export async function translateSegments({ win, choice, to, from, title, host, se
       remember(to, segments[i], translation);
       onSegment(i, translation);
     },
-    (n, translation) => !isLinePiece(sources[n]) || readPiece(sources[n], translation) !== null
+    (n, translation) => {
+      const source = sources[n];
+      return isLinePiece(source) ? readPiece(source, translation) !== null :
+        !source.includes("<t") || readInline(source, translation) !== null;
+    }
   );
   await gate(choice.provider).run(() =>
     complete({

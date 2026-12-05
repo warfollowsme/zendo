@@ -77,27 +77,36 @@
       return;
     }
     s.detected = true;
+    const { innerWindowId, sample, langTag } = s;
     const t = engine();
     let code = "";
-    if (s.sample.length >= 20) {
+    if (sample.length >= 20) {
       try {
         detector ??= ChromeUtils.importESModule("resource://gre/modules/translations/LanguageDetector.sys.mjs").LanguageDetector;
-        const result = await detector.detectLanguage(s.sample);
-        if (result.confident || !s.langTag) {
+        const result = await detector.detectLanguage(sample);
+        if (result.confident || !langTag) {
           code = t.normalizeLanguage(result.language);
         }
       } catch (e) {
         console.error("kit-translate: language detection", e);
       }
     }
-    s.lang = code || t.normalizeLanguage(s.langTag);
+    if (s.innerWindowId === innerWindowId && s.sample === sample) {
+      s.lang = code || t.normalizeLanguage(langTag);
+    }
   }
 
+  const isWeb = browser => /^https?$/.test(browser.currentURI?.scheme);
+
   async function onPage(browser, data) {
+    const { innerWindowId } = data;
+    if (!innerWindowId || innerWindowId !== browser.innerWindowID) {
+      return;
+    }
     const t = engine();
     const s = state(browser);
     Object.assign(s, {
-      url: data.url,
+      innerWindowId,
       langTag: data.lang,
       sample: data.sample,
       hasText: data.sample.length >= 20,
@@ -110,13 +119,12 @@
     if (data.panel && s.resampled?.id === data.panel) {
       s.resampled.finish();
     }
-    const selected = browser === gBrowser.selectedBrowser;
     const always = t.alwaysLanguages();
-    const auto = !data.panel && !s.active && (s.sticky || always.length);
+    const auto = isWeb(browser) && !data.panel && !s.active && (s.sticky || always.length);
     if (auto) {
       await detect(s);
     }
-    if (s.url !== data.url) {
+    if (innerWindowId !== browser.innerWindowID) {
       return; // another page meanwhile
     }
     if (auto && s.hasText && s.lang) {
@@ -124,10 +132,10 @@
       // a tab where a page was translated goes on translating that language
       const sticky = s.sticky && t.sameLanguage(s.lang, s.sticky.from);
       if (!t.sameLanguage(s.lang, to) && (sticky || always.includes(s.lang))) {
-        start(browser, { to, from: s.lang });
+        await start(browser, { to, from: s.lang, innerWindowId });
       }
     }
-    if (selected) {
+    if (browser === gBrowser.selectedBrowser) {
       updateButton();
     }
   }
@@ -145,7 +153,10 @@
 
   // A batch of the page's segments → the model → each translation back to the
   // tab as it arrives, then the end of the batch (with what the model left out).
-  async function onBatch(browser, { id, to, from, title, host, segments }) {
+  async function onBatch(browser, { id, innerWindowId, model, to, from, title, host, segments }) {
+    if (!innerWindowId || innerWindowId !== browser.innerWindowID) {
+      return;
+    }
     const s = state(browser);
     const controller = new AbortController();
     s.controllers.add(controller);
@@ -153,7 +164,8 @@
     let error = "";
     try {
       const t = engine();
-      const choice = s.choice || (await t.currentChoice(window));
+      // Use the choice sent at Start, even if the person has since changed the model.
+      const choice = t.modelChoice(model);
       if (!choice) {
         throw new Error("no AI is connected — connect one in the assistant panel");
       }
@@ -192,25 +204,52 @@
   // manual — the person pressed Translate: only that makes the tab go on
   // translating pages in this language ("Always translate" is checked anew on
   // every page, so unticking it stops it)
-  async function start(browser, { to, from, manual = false }) {
+  async function start(browser, { to, from, manual = false, shownModel, innerWindowId = browser.innerWindowID }) {
+    if (!innerWindowId || innerWindowId !== browser.innerWindowID ||
+        !(isWeb(browser) || (manual && browser.currentURI?.scheme === "file"))) {
+      return;
+    }
     const t = engine();
     const s = state(browser);
-    const choice = await t.currentChoice(window);
+    let choice;
+    if (manual) {
+      choice = t.modelChoice(shownModel ?? "");
+      if (!choice?.model || !(await t.connectedProviders()).includes(choice.provider)) {
+        choice = null;
+      }
+    } else {
+      choice = await t.currentChoice(window, undefined, { savedOnly: true });
+    }
+    // A reload can replace the document while keeping the same URL.
+    if (innerWindowId !== browser.innerWindowID) {
+      return;
+    }
     if (!choice) {
-      s.error = "no AI is connected";
+      s.error = manual ? "the model shown is no longer available. Choose a connected model" :
+        "choose a connected model in the translation panel";
       updateButton();
-      openPanel();
+      if (manual && panel?.state === "open" && panelBrowser === browser && panelInnerWindowId === innerWindowId) {
+        await loadModels();
+      }
       return;
     }
     const model = `${choice.provider}:${choice.model}`;
     if (s.active && (s.to !== to || s.model !== model)) {
       abort(browser); // the tab starts over from the original
     }
-    Object.assign(s, { choice, model, to, from, error: "" });
+    Object.assign(s, { model, to, from, error: "" });
     if (manual) {
+      // The first manual translation can accept the default shown in the panel.
+      // A one-off fallback leaves an existing automatic choice in place.
+      if (!Services.prefs.getStringPref(t.PREF_MODEL, "")) {
+        t.saveChoice(choice);
+      }
       s.sticky = { from, to };
+      if (panelBrowser === browser && panelInnerWindowId === innerWindowId) {
+        panel.hidePopup();
+      }
     }
-    send(browser, "KitTranslate:Start", { to, from, model });
+    send(browser, "KitTranslate:Start", { to, from, model, innerWindowId, manual });
   }
 
   function showOriginal(browser) {
@@ -226,14 +265,14 @@
   mm.addMessageListener("KitTranslate:Batch", m => onBatch(m.target, m.data));
 
   gBrowser.addTabsProgressListener({
-    onLocationChange(browser, webProgress, request, location, flags) {
+    onLocationChange(browser, webProgress, _request, _location, flags) {
       if (!webProgress.isTopLevel || flags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SAME_DOCUMENT) {
         return;
       }
       const s = tabs.get(browser);
       if (s) {
         abort(browser); // the batches were for the page that is gone
-        Object.assign(s, { active: false, busy: false, error: "", url: location.spec, sample: null, lang: "", detected: false, hasText: false });
+        Object.assign(s, { active: false, busy: false, error: "", innerWindowId: null, sample: null, lang: "", detected: false, hasText: false });
       }
       // the button follows the address even before the page answers (or if it never does)
       if (browser === gBrowser.selectedBrowser) {
@@ -333,6 +372,7 @@
 
   let panel = null;
   let panelBrowser = null;
+  let panelInnerWindowId = null;
   let connected = null; // the assistant's connections, read when the panel opens
   const ui = {};
 
@@ -386,17 +426,27 @@
       updateButton();
     });
     ui.model.addEventListener("change", () => {
-      const value = ui.model.value;
-      const cut = value.indexOf(":");
-      engine().saveChoice({ provider: value.slice(0, cut), model: value.slice(cut + 1) });
+      const t = engine();
+      const choice = t.modelChoice(ui.model.value);
+      if (choice?.model) {
+        t.saveChoice(choice);
+      }
       renderPanel();
     });
     ui.always.addEventListener("change", () => {
-      engine().setAlways(ui.from.value, ui.always.checked);
+      const t = engine();
+      if (ui.always.checked && !Services.prefs.getStringPref(t.PREF_MODEL, "")) {
+        const choice = t.modelChoice(ui.model.value);
+        if (choice?.model) {
+          t.saveChoice(choice);
+        }
+      }
+      t.setAlways(ui.from.value, ui.always.checked);
     });
     ui.translate.addEventListener("click", () => {
-      panel.hidePopup();
-      start(panelBrowser, { to: ui.to.value, from: ui.from.value, manual: true });
+      start(panelBrowser, {
+        to: ui.to.value, from: ui.from.value, manual: true, shownModel: ui.model.value, innerWindowId: panelInnerWindowId,
+      }).catch(e => console.error("kit-translate:", e));
     });
     ui.original.addEventListener("click", () => {
       panel.hidePopup();
@@ -408,6 +458,7 @@
     const t = engine();
     ui.model.replaceChildren(option("", "Loading…"));
     ui.model.disabled = true;
+    renderPanel();
     connected = await t.connectedProviders();
     if (!connected.length) {
       renderPanel();
@@ -467,15 +518,17 @@
     }
     const t = engine();
     const browser = gBrowser.selectedBrowser;
+    const innerWindowId = browser.innerWindowID;
     const s = state(browser);
     if (!s.active) {
       await resample(browser, s);
     }
     await detect(s);
-    if (ticket !== opening || browser !== gBrowser.selectedBrowser) {
-      return; // another click or another tab meanwhile
+    if (ticket !== opening || browser !== gBrowser.selectedBrowser || innerWindowId !== browser.innerWindowID) {
+      return; // another click, tab or page meanwhile
     }
     panelBrowser = browser;
+    panelInnerWindowId = innerWindowId;
     const from = s.active ? s.from : s.lang;
     languageOptions(ui.from, [from]);
     if (!from) {
@@ -511,10 +564,11 @@
     ui.connect.hidden = !none;
     ui.alwaysLabel.textContent = from ? `Always translate ${t.languageName(from)}` : "Always translate this language";
     ui.always.checked = !!from && t.alwaysLanguages().includes(from);
-    ui.always.disabled = !from;
+    ui.always.disabled = !from || (!ui.always.checked && (ui.model.disabled || !ui.model.value));
     const changed = s.active && (to !== s.to || (!!ui.model.value && ui.model.value !== s.model));
     ui.original.hidden = !s.active;
     ui.translate.hidden = none || (s.active && !s.error && !changed);
+    ui.translate.disabled = ui.model.disabled || !ui.model.value;
     ui.translate.textContent = s.error && !changed ? "Try again" : "Translate";
     ui.original.classList.toggle("primary", ui.translate.hidden);
     let status = "";

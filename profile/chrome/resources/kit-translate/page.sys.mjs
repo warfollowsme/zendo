@@ -82,7 +82,92 @@ export function lineTextCodec() {
     }
     return reply.slice(end).trim() ? null : texts;
   }
-  return { escape, unescape, encode, decode, isLinePiece, readPiece };
+
+  function readInline(source, reply, inPlace) {
+    const kinds = [];
+    const parents = [0];
+    const ends = [];
+    const original = [0];
+    // The source is in DOM order, so each element's descendants occupy
+    // consecutive tag numbers immediately after it.
+    for (const [, close, kind, num] of source.matchAll(/<(\/?)([tx])(\d+)\/?>/g)) {
+      const n = Number(num);
+      if (close) {
+        ends[n] = parents.length - 1;
+        original.pop();
+      } else {
+        const parent = original.at(-1);
+        if (inPlace && !inPlace(n, parent)) {
+          return null;
+        }
+        kinds[n] = kind;
+        parents[n] = parent;
+        if (kind === "t") {
+          original.push(n);
+        }
+      }
+    }
+
+    const root = { n: 0, items: [] };
+    const stack = [root];
+    const push = s => s && stack.at(-1).items.push(unescape(s));
+    let last = 0;
+    for (const match of reply.matchAll(/<(\/?)[tx](\d+)\s*(\/?)>/g)) {
+      push(reply.slice(last, match.index));
+      last = match.index + match[0].length;
+      const [, close, num, selfClosing] = match;
+      const n = Number(num);
+      const kind = kinds[n];
+      if (!kind) {
+        continue; // a tag the segment never had
+      }
+      if (kind === "x") {
+        if (!close) {
+          stack.at(-1).items.push({ n });
+        }
+      } else if (close && !selfClosing) {
+        const at = stack.findLastIndex(f => f.n === n);
+        if (at > 0) {
+          stack.length = at;
+        }
+      } else {
+        if (stack.some(f => f.n >= n && f.n <= ends[n])) {
+          return null; // the reply puts an original ancestor inside its own subtree
+        }
+        const frame = { n, items: [] };
+        stack.at(-1).items.push(frame);
+        if (!selfClosing) {
+          stack.push(frame);
+        }
+      }
+    }
+    push(reply.slice(last));
+
+    // The writer moves children before their container. Simulate those moves
+    // so two separate rearrangements cannot combine into a cycle.
+    const used = new Set();
+    function canMove(items, parent) {
+      for (const item of items) {
+        if (typeof item === "string" || (kinds[item.n] === "x" && used.has(item.n))) {
+          continue;
+        }
+        const n = used.has(item.n) ? parents.push(0) - 1 : item.n;
+        if (item.items && !canMove(item.items, n)) {
+          return false;
+        }
+        for (let ancestor = parent; ancestor; ancestor = parents[ancestor]) {
+          if (ancestor === n) {
+            return false;
+          }
+        }
+        used.add(item.n);
+        parents[n] = parent;
+      }
+      return true;
+    }
+    return canMove(root.items, 0) ? root.items : null;
+  }
+  return { escape, unescape, encode, decode, isLinePiece, readPiece, readInline };
 }
 
 // Work in original text offsets. Markup is added after slicing, so a piece
@@ -345,7 +430,7 @@ export function pageScript(env) {
     return false;
   }
 
-  const { escape: escapeText, unescape: unescapeText, encode, decode, readPiece } = env.lineTextCodec();
+  const { escape: escapeText, unescape: unescapeText, encode, decode, readPiece, readInline } = env.lineTextCodec();
   const BREAK = /[\r\n\u2028\u2029]/;
   const fixedInline = node => opaque(node) || !LETTER.test(node.textContent);
 
@@ -535,44 +620,6 @@ export function pageScript(env) {
 
   // ---------------------------------------------------------------- putting the translation in
 
-  // "<t1>Hello</t1> world" → [{ n: 1, items: ["Hello"] }, " world"]
-  function parse(text, seg) {
-    const root = { items: [] };
-    const stack = [root];
-    const push = s => s && stack.at(-1).items.push(unescapeText(s));
-    const re = /<(\/?)[tx](\d+)\s*(\/?)>/g;
-    let last = 0;
-    let m;
-    while ((m = re.exec(text))) {
-      push(text.slice(last, m.index));
-      last = re.lastIndex;
-      const [, close, num, selfClosing] = m;
-      const n = Number(num);
-      const kind = seg.kinds[n];
-      if (!kind) {
-        continue; // a tag the segment never had
-      }
-      if (kind === "x") {
-        if (!close) {
-          stack.at(-1).items.push({ n });
-        }
-      } else if (selfClosing) {
-        stack.at(-1).items.push({ n, items: [] });
-      } else if (!close) {
-        const frame = { n, items: [] };
-        stack.at(-1).items.push(frame);
-        stack.push(frame);
-      } else {
-        const at = stack.findLastIndex(f => f.n === n);
-        if (at > 0) {
-          stack.length = at;
-        }
-      }
-    }
-    push(text.slice(last));
-    return root.items;
-  }
-
   const textNodes = list => list.filter(n => n.nodeType === TEXT);
 
   function applyLinePiece(p, seg, translation) {
@@ -615,10 +662,19 @@ export function pageScript(env) {
     if (!parent.isConnected || nodes.some(n => n.parentNode !== parent)) {
       return false; // the page has changed it meanwhile
     }
-    const items = parse(translation, seg);
+    const items = readInline(seg.source, translation,
+      (n, originalParent) => seg.map[n].parentNode === (seg.map[originalParent] || parent));
+    if (!items) {
+      return false;
+    }
     const doc = parent.ownerDocument;
-    const undo = { texts: new Map(), children: new Map(), created: [], after: nodes.at(-1).nextSibling };
-    seg.map.forEach((el, n) => el && seg.kinds[n] === "t" && undo.children.set(el, kids(el)));
+    const undo = { texts: new Map(), children: new Map(), parents: new Map(), created: [], after: nodes.at(-1).nextSibling };
+    seg.map.forEach((el, n) => {
+      if (el && seg.kinds[n] === "t") {
+        undo.children.set(el, kids(el));
+        undo.parents.set(el, el.parentNode);
+      }
+    });
     const setText = (node, value) => {
       if (!undo.texts.has(node)) {
         undo.texts.set(node, node.nodeValue);
@@ -660,9 +716,6 @@ export function pageScript(env) {
         container.insertBefore(node, before);
       }
     };
-    const pool = textNodes(nodes);
-    build(items, parent, pool, undo.after);
-    pool.forEach(t => setText(t, ""));
     // A link or emphasis the model left out: its words are in the translation
     // already, so its own text goes (the original keeps it for the restore).
     // An image or code stays as it is.
@@ -676,8 +729,17 @@ export function pageScript(env) {
         }
       }
     };
-    seg.map.forEach((el, n) => el && seg.kinds[n] === "t" && !used.has(el) && empty(el));
     seg.undo = undo;
+    try {
+      const pool = textNodes(nodes);
+      build(items, parent, pool, undo.after);
+      pool.forEach(t => setText(t, ""));
+      seg.map.forEach((el, n) => el && seg.kinds[n] === "t" && !used.has(el) && empty(el));
+    } catch (e) {
+      // The DOM can still throw during a write on a live page.
+      restore(seg);
+      throw e;
+    }
     return true;
   }
 
@@ -698,6 +760,13 @@ export function pageScript(env) {
     for (const node of undo.created) {
       node.remove();
     }
+    // Detach moved containers first. Restoring one of them can otherwise
+    // make another one an ancestor of the place where it used to be.
+    for (const [el, parent] of undo.parents) {
+      if (el.parentNode !== parent) {
+        el.remove();
+      }
+    }
     for (const [el, kids] of undo.children) {
       el.replaceChildren(...kids);
     }
@@ -715,7 +784,9 @@ export function pageScript(env) {
   const OVERLAY = "kit-pdf-translation";
 
   function isPdf(doc) {
-    return doc.contentType === "application/pdf" && !!doc.getElementById("viewer");
+    // pdf.js loads an HTML viewer with a resource principal and keeps the PDF URL.
+    return (doc.contentType === "application/pdf" || doc.nodePrincipal?.originNoSuffix === "resource://pdf.js") &&
+      !!doc.getElementById("viewer");
   }
 
   // the text layers the viewer has finished drawing (it adds .endOfContent last)
@@ -1080,6 +1151,7 @@ export function pageScript(env) {
     const p = {
       doc,
       win: w,
+      innerWindowId: w.windowGlobalChild.innerWindowId,
       to,
       from,
       model,
@@ -1280,6 +1352,8 @@ export function pageScript(env) {
         }
         env.send("KitTranslate:Batch", {
           id,
+          innerWindowId: p.innerWindowId,
+          model: p.model,
           to: p.to,
           from: p.from,
           title: p.doc.title,
@@ -1404,9 +1478,12 @@ export function pageScript(env) {
     }
   }
 
-  function start(to, from, model) {
-    const doc = win()?.document;
-    if (!doc?.body || !/^(https?|file):$/.test(doc.location?.protocol)) {
+  function start({ to, from, model, innerWindowId, manual }) {
+    const w = win();
+    const doc = w?.document;
+    const scheme = doc?.location?.protocol;
+    if (!innerWindowId || innerWindowId !== w?.windowGlobalChild?.innerWindowId ||
+        !doc?.body || !(/^https?:$/.test(scheme) || (manual && scheme === "file:"))) {
       return;
     }
     let p = pages.get(doc);
@@ -1493,7 +1570,7 @@ export function pageScript(env) {
     // a PDF: the text of its pages, not of the viewer, whose language is the browser's
     const pdf = isPdf(doc);
     return {
-      url: doc.URL,
+      innerWindowId: w.windowGlobalChild.innerWindowId,
       lang: pdf ? "" : doc.documentElement.getAttribute("lang") || "",
       sample: pdf ? sample(pdfLayers(doc)) : pageSample(doc),
       state: p ? { active: true, busy: false, error: p.error, to: p.to, from: p.from, model: p.model } : null,
@@ -1577,10 +1654,10 @@ export function pageScript(env) {
 
   // the panel's question carries a number: the answer carries it back
   env.listen("KitTranslate:Probe", ({ panel } = {}) => sendInfo(null, panel));
-  env.listen("KitTranslate:Start", ({ to, from, model }) => {
+  env.listen("KitTranslate:Start", data => {
     if (!env.isPrivate()) {
       try {
-        start(to, from, model);
+        start(data);
       } catch (e) {
         console.error("kit-translate:", e);
       }

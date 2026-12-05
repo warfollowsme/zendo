@@ -2,7 +2,9 @@
 // requests through the assistant's agents, plus the page script and PDF
 // paragraph detection. Run by bin/check, or with node tests/translate.test.mjs.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import * as nodeModule from "node:module";
+import { runInNewContext } from "node:vm";
 import { resolve } from "./_gecko.mjs";
 
 if (nodeModule.registerHooks) {
@@ -38,6 +40,179 @@ async function check(name, fn) {
     console.error(`✗ ${name}\n  ${String(e.stack || e.message).split("\n").join("\n  ")}`);
   }
 }
+
+await check("automatic choice requires a saved and connected provider", async () => {
+  const savedOnly = { savedOnly: true };
+  try {
+    t.saveChoice({ provider: "compatible", model: "local:model" });
+    assert.deepEqual(await t.currentChoice({}, ["compatible", "claude"], savedOnly), {
+      provider: "compatible", model: "local:model",
+    });
+    assert.equal(await t.currentChoice({}, ["claude"], savedOnly), null);
+    assert.deepEqual(await t.currentChoice({}, ["claude"]), { provider: "claude", model: "haiku" });
+    delete prefs[t.PREF_MODEL];
+    assert.equal(await t.currentChoice({}, ["claude"], savedOnly), null);
+  } finally {
+    delete prefs[t.PREF_MODEL];
+  }
+});
+
+function windowFixture() {
+  const listeners = new Map();
+  const sent = [];
+  const browser = {
+    innerWindowID: 1,
+    currentURI: { scheme: "https", spec: "https://test.invalid/" },
+    messageManager: { sendAsyncMessage: (name, data) => sent.push([name, data]) },
+  };
+  const choiceCalls = [];
+  const engine = {
+    ...t,
+    alwaysLanguages: () => [],
+    defaultTarget: () => "ru",
+    connectedProviders: async () => ["compatible", "claude"],
+    currentChoice: async (_win, _connected, options) => {
+      choiceCalls.push(options);
+      return null;
+    },
+    saveChoice() {},
+  };
+  const control = () => ({
+    value: "", classList: { toggle() {} }, append() {}, replaceChildren() {},
+  });
+  const context = {
+    window: { gBrowser: {}, messageManager: { addMessageListener: (name, fn) => listeners.set(name, fn) } },
+    gBrowser: { selectedBrowser: browser, addTabsProgressListener() {}, tabContainer: { addEventListener() {} } },
+    gBrowserInit: { delayedStartupFinished: false },
+    document: { getElementById: () => null, createElementNS: control },
+    Services: { ...globalThis.Services, obs: { addObserver() {} } },
+    ChromeUtils: { importESModule: spec => {
+      if (spec.includes("PrivateBrowsingUtils")) {
+        return { PrivateBrowsingUtils: { isWindowPrivate: () => false } };
+      }
+      if (spec.includes("LanguageDetector")) {
+        return { LanguageDetector: { detectLanguage: async () => ({ confident: true, language: "en" }) } };
+      }
+      return engine;
+    } },
+    AbortController,
+    console,
+  };
+  const source = readFileSync(new URL("../profile/chrome/JS/kit-translate.uc.js", import.meta.url), "utf8");
+  // Call the panel's start function and render with stand-ins for the XUL controls.
+  runInNewContext(source.replace(/\}\)\(\);\s*$/, `
+    Object.assign(globalThis, { start, state, showPanel(browser, popup, controls) {
+      panel = popup;
+      panelBrowser = browser;
+      panelInnerWindowId = browser.innerWindowID;
+      Object.assign(ui, controls);
+    } });
+  })();`), context);
+  return {
+    browser, engine, sent, choiceCalls,
+    start: options => context.start(browser, { to: "ru", from: "en", ...options }),
+    state: () => context.state(browser),
+    showPanel() {
+      const popup = { state: "open", hidePopup() { this.state = "closed"; } };
+      const ui = Object.fromEntries(["from", "to", "model", "always", "alwaysLabel", "status",
+        "form", "connect", "original", "translate"].map(name => [name, control()]));
+      ui.from.value = "en";
+      ui.to.value = "ru";
+      ui.model.value = "compatible:local";
+      context.showPanel(browser, popup, ui);
+      return { popup, ui };
+    },
+    page: () => listeners.get("KitTranslate:Page")({ target: browser, data: {
+      innerWindowId: browser.innerWindowID, lang: "en",
+      sample: "A page with enough text to translate.",
+    } }),
+    batch: data => listeners.get("KitTranslate:Batch")({ target: browser, data }),
+  };
+}
+
+await check("a start waiting for a model cannot cross a navigation or same-URL reload", async () => {
+  for (const uri of ["file:///new.md", "https://test.invalid/"]) {
+    const f = windowFixture();
+    const pending = f.start({ manual: true, shownModel: "claude:haiku" });
+    f.browser.innerWindowID++;
+    f.browser.currentURI = { scheme: uri.split(":")[0], spec: uri };
+    await pending;
+    assert.equal(f.sent.length, 0, uri);
+  }
+});
+
+await check("Always translate and sticky tabs skip local files, but Translate can start one", async () => {
+  for (const sticky of [true, false]) {
+    const f = windowFixture();
+    if (sticky) {
+      await f.start({ manual: true, shownModel: "compatible:local" });
+      assert.equal(f.sent.pop()?.[0], "KitTranslate:Start");
+    } else {
+      f.engine.alwaysLanguages = () => ["en"];
+    }
+    f.browser.innerWindowID++;
+    f.browser.currentURI = { scheme: "file", spec: "file:///test.md" };
+    const calls = f.choiceCalls.length;
+    await f.page();
+    assert.equal(f.choiceCalls.length, calls);
+    assert.equal(f.sent.length, 0);
+    await f.start({ manual: true, shownModel: "compatible:local" });
+    assert.equal(f.sent[0][0], "KitTranslate:Start");
+    assert.equal(f.sent[0][1].innerWindowId, f.browser.innerWindowID);
+  }
+});
+
+await check("an automatic web start asks only for the saved provider", async () => {
+  const f = windowFixture();
+  f.engine.alwaysLanguages = () => ["en"];
+  await f.page();
+  assert.equal(f.choiceCalls[0]?.savedOnly, true);
+  assert.equal(f.sent.length, 0);
+});
+
+await check("the first manual start remembers the model shown in the panel", async () => {
+  const f = windowFixture();
+  f.engine.currentChoice = async () => ({ provider: "claude", model: "haiku" });
+  const saved = [];
+  f.engine.saveChoice = choice => saved.push(choice);
+  await f.start({ manual: true, shownModel: "compatible:local" });
+  assert.equal(f.sent[0][1].model, "compatible:local");
+  assert.deepEqual(saved, [{ provider: "compatible", model: "local" }]);
+});
+
+await check("a disconnected model shown in the panel cannot fall back on click", async () => {
+  const f = windowFixture();
+  f.engine.connectedProviders = async () => ["claude"];
+  f.engine.currentChoice = async () => ({ provider: "claude", model: "haiku" });
+  f.engine.providerModels = async () => [{ id: "haiku", name: "Haiku" }];
+  const { popup, ui } = f.showPanel();
+  await f.start({ manual: true, shownModel: "compatible:local" });
+  assert.equal(f.sent.length, 0);
+  assert.match(f.state().error, /model shown is no longer available/);
+  assert.match(ui.status.textContent, /model shown is no longer available/);
+  assert.equal(popup.state, "open");
+  assert.equal(ui.model.value, "claude:haiku");
+  await f.start({ manual: true, shownModel: ui.model.value });
+  assert.equal(f.sent[0][1].model, "claude:haiku");
+  assert.equal(popup.state, "closed");
+});
+
+await check("batches keep the start's model and ignore an old document", async () => {
+  const f = windowFixture();
+  f.engine.alwaysLanguages = () => ["en"];
+  f.engine.currentChoice = async () => ({ provider: "compatible", model: "local:model" });
+  await f.page();
+  const [[message, start]] = f.sent;
+  assert.equal(message, "KitTranslate:Start");
+  assert.equal(start.manual, false);
+  const choices = [];
+  f.engine.currentChoice = async () => ({ provider: "claude", model: "haiku" });
+  f.engine.translateSegments = async ({ choice }) => { choices.push(choice); return []; };
+  await f.batch({ ...start, id: 1, segments: ["Page text."] });
+  f.browser.innerWindowID++;
+  await f.batch({ ...start, id: 2, segments: ["Stale text."] });
+  assert.deepEqual(choices, [{ provider: "compatible", model: "local:model" }]);
+});
 
 // A provider that streams a reply, given as text pieces, in its own format.
 function server(format, pieces) {
@@ -333,18 +508,39 @@ await check("the page prompt and reply reader keep line breaks through streaming
   assert.deepEqual(got, [[0, translated], [0, translated]]);
 });
 
+await check("inverted inline nesting is missing from the batch and can be retried", async () => {
+  const source = "Try <t1>outer <t2>middle <t3>inner</t3></t2></t1>.";
+  const rejected = "<t2>MIDDLE</t2> <t3>INNER <t1>OUTER</t1></t3>.";
+  const translated = "OK <t1>OUTER <t2>MIDDLE <t3>INNER</t3></t2></t1>.";
+  const got = [];
+  const run = text => t.translateSegments({
+    win: server("chat", ["<s1>" + text + "</s1>"]).win,
+    choice: { provider: "compatible", model: "test" },
+    to: "de", from: "en", segments: [source],
+    onSegment: (i, reply) => got.push([i, reply]),
+  });
+  assert.deepEqual(await run(rejected), [0]);
+  assert.deepEqual(got, []);
+  assert.deepEqual(await run(translated), []);
+  assert.deepEqual(got, [[0, translated]]);
+});
+
 // Run the actual frame script and deliver model replies and observer callbacks
 // on demand. Text writes produce mutation records just as they do in a tab.
 function pageFixture() {
   const messages = new Map();
   const sent = [];
   const timers = [];
+  const errors = [];
+  let writes = 0;
   let intersection;
   let observer;
+  let observedRoot;
   const doc = { title: "Test page", location: { protocol: "https:", host: "test.invalid" } };
   const win = {
     document: doc,
     location: doc.location,
+    windowGlobalChild: { innerWindowId: 1 },
     innerHeight: 800,
     getComputedStyle: node => node.style,
     IntersectionObserver: class {
@@ -358,7 +554,7 @@ function pageFixture() {
         this.callback = callback;
         observer = this;
       }
-      observe() {}
+      observe(root) { observedRoot = root; }
       disconnect() { this.takeRecords(); }
       takeRecords() { return this.records.splice(0); }
     },
@@ -391,6 +587,9 @@ function pageFixture() {
         return false;
       },
       insertBefore(child, before) {
+        if (child.contains?.(this)) {
+          throw new DOMException("Cannot insert an ancestor", "HierarchyRequestError");
+        }
         if (child === before) {
           return;
         }
@@ -398,6 +597,7 @@ function pageFixture() {
         const i = before == null ? children.length : children.indexOf(before);
         assert.ok(i >= 0);
         children.splice(i, 0, child);
+        writes++;
         updateChildren();
         observer.records.push({ type: "childList", target: this, addedNodes: [child], removedNodes: [] });
       },
@@ -405,10 +605,18 @@ function pageFixture() {
         const i = children.indexOf(child);
         assert.ok(i >= 0);
         children.splice(i, 1);
+        writes++;
         child.parentNode = child.nextSibling = child.nextElementSibling = null;
         updateChildren();
         observer.records.push({ type: "childList", target: this, addedNodes: [], removedNodes: [child] });
       },
+      replaceChildren(...nodes) {
+        while (children.length) {
+          this.removeChild(children[0]);
+        }
+        nodes.forEach(child => this.insertBefore(child, null));
+      },
+      remove() { this.parentNode?.removeChild(this); },
     };
     updateChildren();
     return node;
@@ -421,15 +629,21 @@ function pageFixture() {
       get nodeValue() { return value; },
       set nodeValue(text) {
         value = text;
+        writes++;
         observer.records.push({ type: "characterData", target: this });
       },
+      remove() { this.parentNode?.removeChild(this); },
     };
   }
+  doc.createTextNode = text;
 
   const send = (name, data) => messages.get("KitTranslate:" + name)(data);
   const intersect = (...targets) => intersection(targets.map(target => ({ target, isIntersecting: true })));
+  const request = { from: "en", to: "ru", model: "test", manual: true, innerWindowId: 1 };
   return {
-    element, text, send, intersect,
+    doc, win, element, text, send, intersect, errors, request,
+    writes: () => writes,
+    observedRoot: () => observedRoot,
     batches: () => sent.filter(([name]) => name === "KitTranslate:Batch").map(([, batch]) => batch),
     flushMutations() {
       const records = observer.takeRecords();
@@ -438,9 +652,9 @@ function pageFixture() {
       }
       timers.splice(0).forEach(fn => fn());
     },
-    start(...containers) {
+    mount(...containers) {
       doc.body = element("body", { display: "block", whiteSpace: "normal" }, ...containers);
-      const run = new Function("env", "(" + page.pageScript + ")(env)");
+      const run = new Function("env", "console", "(" + page.pageScript + ")(env)");
       run({
         lineTextCodec: new Function("return (" + page.lineTextCodec + ")")(),
         splitLineText: new Function("return (" + page.splitLineText + ")")(),
@@ -451,12 +665,122 @@ function pageFixture() {
         isPrivate: () => false,
         setTimeout: fn => timers.push(fn),
         clearTimeout: () => { timers.length = 0; },
-      });
-      send("Start", { from: "en", to: "ru", model: "test" });
+      }, { error: (...args) => errors.push(args.at(-1)) });
+    },
+    start(...containers) {
+      this.mount(...containers);
+      send("Start", request);
       intersect(...containers);
     },
   };
 }
+
+await check("a frame rejects a stale start and requires a manual start for a local file", () => {
+  const f = pageFixture();
+  const p = f.element("p", { display: "block", whiteSpace: "normal" }, f.text("Local content."));
+  f.mount(p);
+  f.win.windowGlobalChild.innerWindowId++;
+  f.doc.location.protocol = "file:";
+  f.send("Start", f.request);
+  assert.equal(f.observedRoot(), undefined, "the start was for the prior document");
+  const current = { ...f.request, innerWindowId: f.win.windowGlobalChild.innerWindowId };
+  f.send("Start", { ...current, manual: false });
+  assert.equal(f.observedRoot(), undefined, "an automatic start cannot read a local file");
+  f.send("Start", current);
+  f.intersect(p);
+  assert.deepEqual(f.batches()[0].segments, ["Local content."]);
+});
+
+await check("the PDF viewer is recognized by its principal or legacy MIME type", () => {
+  for (const [mime, origin, isPdf] of [
+    ["text/html", "resource://pdf.js", true],
+    ["application/pdf", "https://test.invalid", true],
+    ["text/html", "https://test.invalid", false],
+  ]) {
+    const f = pageFixture();
+    const viewer = f.element("div", { display: "block", whiteSpace: "normal" });
+    f.doc.contentType = mime;
+    f.doc.nodePrincipal = { originNoSuffix: origin };
+    f.doc.getElementById = id => id === "viewer" ? viewer : null;
+    f.doc.querySelectorAll = () => []; // pdf.js has yet to draw a page
+    f.mount(viewer);
+    f.send("Start", f.request);
+    assert.ok(f.observedRoot() === (isPdf ? viewer : f.doc.body), `${mime} ${origin}`);
+  }
+});
+
+await check("an inverted inline reply leaves the original paragraph intact", () => {
+  const f = pageFixture();
+  const inline = { display: "inline", whiteSpace: "normal" };
+  const lead = f.text("Before ");
+  const outerText = f.text("outer ");
+  const innerText = f.text("inner");
+  const inner = f.element("em", inline, innerText);
+  const outer = f.element("a", inline, outerText, inner);
+  const tail = f.text(" after.");
+  const original = "Before outer inner after.";
+  const paragraph = f.element("p", { display: "block", whiteSpace: "normal" }, lead, outer, tail);
+  f.start(paragraph);
+  const [batch] = f.batches();
+  assert.deepEqual(batch.segments, ["Before <t1>outer <t2>inner</t2></t1> after."]);
+  f.send("Result", { id: batch.id, i: 0, text: "Changed <t2>INNER <t1>OUTER</t1></t2> tail." });
+  assert.deepEqual(f.errors, []);
+  assert.equal(paragraph.textContent, original);
+  assert.equal(paragraph.firstChild, lead);
+  assert.equal(lead.nextSibling, outer);
+  assert.equal(outer.nextSibling, tail);
+  assert.equal(outer.firstChild, outerText);
+  assert.equal(outerText.nextSibling, inner);
+  assert.equal(inner.firstChild, innerText);
+  f.send("Restore");
+  assert.equal(paragraph.textContent, original);
+});
+
+await check("an inline inversion after moving a nested element leaves the paragraph untouched", () => {
+  const f = pageFixture();
+  const inline = { display: "inline", whiteSpace: "normal" };
+  const inner = f.element("em", inline, f.text("inner"));
+  const middle = f.element("span", inline, f.text("middle "), inner);
+  const outer = f.element("a", inline, f.text("outer "), middle);
+  const child = f.element("strong", inline, f.text("child"));
+  const pair = f.element("span", inline, f.text("pair "), child);
+  const paragraph = f.element("p", { display: "block", whiteSpace: "normal" },
+    f.text("Before "), outer, f.text(" and "), pair, f.text(" after."));
+  f.start(paragraph);
+  const [batch] = f.batches();
+  assert.deepEqual(batch.segments, ["Before <t1>outer <t2>middle <t3>inner</t3></t2></t1> and <t4>pair <t5>child</t5></t4> after."]);
+  f.send("Result", { id: batch.id, i: 0, text: "Changed <t2>MIDDLE</t2> <t3>INNER <t1>OUTER</t1></t3> and <t5>CHILD <t4>PAIR</t4></t5> tail." });
+  assert.equal(f.writes(), 0);
+  assert.equal(paragraph.textContent, "Before outer middle inner and pair child after.");
+  assert.equal(outer.firstChild.nextSibling, middle);
+  assert.equal(middle.firstChild.nextSibling, inner);
+  assert.equal(pair.firstChild.nextSibling, child);
+  assert.deepEqual(f.errors, []);
+  f.send("Restore");
+  assert.equal(paragraph.textContent, "Before outer middle inner and pair child after.");
+});
+
+await check("Show original restores a reply that reorders unrelated inline containers", () => {
+  const f = pageFixture();
+  const inline = { display: "inline", whiteSpace: "normal" };
+  const b = f.element("span", inline, f.text("B"));
+  const a = f.element("span", inline, f.text("A"), b);
+  const d = f.element("span", inline, f.text("D"));
+  const c = f.element("span", inline, f.text("C"), d);
+  const paragraph = f.element("p", { display: "block", whiteSpace: "normal" }, a, c);
+  f.start(paragraph);
+  const [batch] = f.batches();
+  assert.deepEqual(batch.segments, ["<t1>A<t2>B</t2></t1><t3>C<t4>D</t4></t3>"]);
+  f.send("Result", { id: batch.id, i: 0, text: "<t2>b<t3>c</t3></t2><t4>d<t1>a</t1></t4>" });
+  assert.equal(paragraph.textContent, "bcda");
+  assert.equal(b.firstChild.nextSibling, c);
+  assert.equal(d.firstChild.nextSibling, a);
+  f.send("Restore");
+  assert.equal(paragraph.textContent, "ABCD");
+  assert.equal(a.firstChild.nextSibling, b);
+  assert.equal(c.firstChild.nextSibling, d);
+  assert.deepEqual(f.errors, []);
+});
 
 await check("long pre-wrap text streams into the same node and restores midway", () => {
   const f = pageFixture();

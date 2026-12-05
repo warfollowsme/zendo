@@ -103,8 +103,9 @@ practice:
   the model requests itself.
 - **The translator sends a page's text to the connected AI service** when you
   translate it (Firefox's own translator works offline). Never from a private
-  window; a page is translated on its own only in a tab where you translated
-  one, or in a language you ticked "Always translate".
+  window. Web pages can translate on their own in a tab where you translated
+  a page, or in a language you ticked "Always translate". Automatic translation
+  uses your saved model and stops if its connection is unavailable.
 
 Only enable scripts written by you or the assistant, and read them first.
 
@@ -114,9 +115,9 @@ Only enable scripts written by you or the assistant, and read them first.
   `bin/update`. Don't edit it by hand — the update won't apply over such edits.
 - **Personal layer** — `~/.config/zendo`, your own git repository: your themes,
   mods, site styles, scripts, `user.js`, small CSS tweaks, the chosen theme and
-  enabled mods. Updates don't touch it. A file with the same name as one in the
-  base replaces the base file. What goes where — see
-  `~/.config/zendo/README.md`.
+  enabled mods. An update can remove a retired mod from the generated selection.
+  A file with the same name as one in the base replaces the base file. What
+  goes where — see `~/.config/zendo/README.md`.
 - **Personal instructions for AI** — `~/.config/zendo/AGENTS.md`: which
   language to answer in, what to keep in mind.
 
@@ -359,9 +360,9 @@ means default:
 Firefox's own translator is turned off (`user.js`); the translate button in the
 address bar and **Translate Selection** in the page menu translate with the
 assistant's connection instead — ChatGPT, Claude Code or an API key. The button
-is on every web page; its panel guesses the page's language from what is on it
-when you open it (change it if the guess is wrong), picks the language to
-translate into and the model, and **Show original** brings the page back. What
+is on web pages and files opened from disk. Its panel guesses the page's
+language when you open it (change it if the guess is wrong), picks the language
+to translate into and the model, and **Show original** brings the page back. What
 is on screen is translated first, the rest as you scroll, and new content as it
 appears; links, emphasis and images stay in place inside a translated sentence.
 When a page displays line breaks within text, the translation keeps them. Long
@@ -369,7 +370,10 @@ runs of that text are translated in pieces, with cuts at paragraph or sentence
 ends where possible. Pieces of the same text share a request when they fit, so
 the model sees their context. Each piece appears as it arrives, and **Show
 original** also works while the translation is still coming in.
-A tab where you translated a page goes on translating pages in that language.
+A tab where you translated a page goes on translating web pages in that
+language. **Always translate** also applies to web pages. Both use the saved
+model and pause when its connection is unavailable. Files opened from disk
+translate when you press **Translate**.
 
 PDF files (from disk or the web) are translated too: the text of each page is
 gathered into paragraphs, and each paragraph's translation is drawn over it in
@@ -394,7 +398,7 @@ detector, on the computer.
 
 - `kit.translate.to` — the language to translate into;
 - `kit.translate.model` — `provider:model`, e.g. `claude:sonnet`;
-- `kit.translate.always` — languages translated as soon as a page opens;
+- `kit.translate.always` — languages translated when a web page opens;
 - `browser.translations.enable`, `browser.translations.select.enable` — `true`
   in the personal `user.js` brings Firefox's translator back alongside.
 
