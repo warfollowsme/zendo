@@ -105,13 +105,14 @@
       lang: "",
       ...(data.state || { active: false, busy: false, error: "" }),
     });
-    // the panel is opening and asked for this look: it does not start anything
-    const resampled = s.resampled;
-    s.resampled = null;
-    resampled?.();
+    // the panel's own look at the page (resample): it does not start anything,
+    // even when it comes too late for the panel
+    if (data.panel && s.resampled?.id === data.panel) {
+      s.resampled.finish();
+    }
     const selected = browser === gBrowser.selectedBrowser;
     const always = t.alwaysLanguages();
-    const auto = !resampled && !s.active && (s.sticky || always.length);
+    const auto = !data.panel && !s.active && (s.sticky || always.length);
     if (auto) {
       await detect(s);
     }
@@ -188,7 +189,10 @@
     s?.controllers.clear();
   }
 
-  async function start(browser, { to, from }) {
+  // manual — the person pressed Translate: only that makes the tab go on
+  // translating pages in this language ("Always translate" is checked anew on
+  // every page, so unticking it stops it)
+  async function start(browser, { to, from, manual = false }) {
     const t = engine();
     const s = state(browser);
     const choice = await t.currentChoice(window);
@@ -202,7 +206,10 @@
     if (s.active && (s.to !== to || s.model !== model)) {
       abort(browser); // the tab starts over from the original
     }
-    Object.assign(s, { choice, model, to, from, error: "", sticky: { from, to } });
+    Object.assign(s, { choice, model, to, from, error: "" });
+    if (manual) {
+      s.sticky = { from, to };
+    }
     send(browser, "KitTranslate:Start", { to, from, model });
   }
 
@@ -224,11 +231,11 @@
         return;
       }
       const s = tabs.get(browser);
-      if (!s) {
-        return;
+      if (s) {
+        abort(browser); // the batches were for the page that is gone
+        Object.assign(s, { active: false, busy: false, error: "", url: location.spec, sample: null, lang: "", detected: false, hasText: false });
       }
-      abort(browser); // the batches were for the page that is gone
-      Object.assign(s, { active: false, busy: false, error: "", url: location.spec, sample: null, lang: "", detected: false, hasText: false });
+      // the button follows the address even before the page answers (or if it never does)
       if (browser === gBrowser.selectedBrowser) {
         updateButton();
       }
@@ -389,7 +396,7 @@
     });
     ui.translate.addEventListener("click", () => {
       panel.hidePopup();
-      start(panelBrowser, { to: ui.to.value, from: ui.from.value });
+      start(panelBrowser, { to: ui.to.value, from: ui.from.value, manual: true });
     });
     ui.original.addEventListener("click", () => {
       panel.hidePopup();
@@ -431,48 +438,44 @@
 
   // The page's text as it is now: a page may fill itself in long after it has
   // loaded, or change without loading (X and other single-page sites). Waits
-  // for the tab's answer, but not long.
+  // for the tab's answer, but not long. The question carries a number, and the
+  // tab's answer carries it back (onPage).
+  let probes = 0;
   function resample(browser, s) {
-    s.resampled?.();
+    s.resampled?.finish();
+    const id = ++probes;
     return new Promise(resolve => {
-      const timer = setTimeout(() => {
-        if (s.resampled === done) {
+      const timer = setTimeout(finish, 500);
+      function finish() {
+        clearTimeout(timer);
+        if (s.resampled?.id === id) {
           s.resampled = null;
         }
         resolve();
-      }, 500);
-      function done() {
-        clearTimeout(timer);
-        resolve();
       }
-      s.resampled = done;
-      send(browser, "KitTranslate:Probe", {});
+      s.resampled = { id, finish };
+      send(browser, "KitTranslate:Probe", { panel: id });
     });
   }
 
-  let opening = false;
+  // the latest click wins: an earlier one still waiting for its page gives up
+  let opening = 0;
   async function openPanel() {
-    if (opening) {
-      return;
-    }
+    const ticket = ++opening;
     if (!panel) {
       createPanel();
     }
     const t = engine();
-    panelBrowser = gBrowser.selectedBrowser;
-    const s = state(panelBrowser);
-    opening = true;
-    try {
-      if (!s.active) {
-        await resample(panelBrowser, s);
-      }
-      await detect(s);
-    } finally {
-      opening = false;
+    const browser = gBrowser.selectedBrowser;
+    const s = state(browser);
+    if (!s.active) {
+      await resample(browser, s);
     }
-    if (panelBrowser !== gBrowser.selectedBrowser) {
-      return; // another tab meanwhile
+    await detect(s);
+    if (ticket !== opening || browser !== gBrowser.selectedBrowser) {
+      return; // another click or another tab meanwhile
     }
+    panelBrowser = browser;
     const from = s.active ? s.from : s.lang;
     languageOptions(ui.from, [from]);
     if (!from) {

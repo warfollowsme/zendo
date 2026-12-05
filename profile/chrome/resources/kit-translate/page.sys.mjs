@@ -1129,12 +1129,12 @@ export function pageScript(env) {
     return out.slice(0, max);
   }
 
-  // For the language: the page's main part when it marks one and has text
-  // there — the menus around it are often in the reader's own language (an
-  // English post on X, in Russian menus); the whole page otherwise.
+  // For the language: the page's main part when it marks one, shows it and has
+  // text there — the menus around it are often in the reader's own language
+  // (an English post on X, in Russian menus); the whole page otherwise.
   function pageSample(doc) {
     const main = doc.querySelector("main, [role='main']");
-    const text = main ? sample([main]) : "";
+    const text = main?.checkVisibility() ? sample([main]) : "";
     return text.length >= 100 ? text : sample([doc.body]);
   }
 
@@ -1187,14 +1187,16 @@ export function pageScript(env) {
     observer.observe(viewer, { childList: true, subtree: true });
   }
 
-  function sendInfo(onlyIfShort) {
+  // onlyIfShort — the sample sent before: send again only if that was short;
+  // panel — the number of the panel's question, sent back with the answer
+  function sendInfo(onlyIfShort, panel) {
     if (env.isPrivate()) {
       return;
     }
     try {
       const data = info();
       if (data && !(onlyIfShort && onlyIfShort.length >= 300)) {
-        env.send("KitTranslate:Page", data);
+        env.send("KitTranslate:Page", panel ? { ...data, panel } : data);
       }
       return data;
     } catch (e) {
@@ -1228,7 +1230,8 @@ export function pageScript(env) {
     }
   });
 
-  env.listen("KitTranslate:Probe", () => sendInfo());
+  // the panel's question carries a number: the answer carries it back
+  env.listen("KitTranslate:Probe", ({ panel } = {}) => sendInfo(null, panel));
   env.listen("KitTranslate:Start", ({ to, from, model }) => {
     if (!env.isPrivate()) {
       try {
