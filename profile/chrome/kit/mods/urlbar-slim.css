@@ -5,8 +5,11 @@
 
 /* Firefox keeps the bar height in --urlbar-height, which it writes inline
    into the bar's style (34px by default); the expanded bar and the
-   urlbar-dropdown mod are both derived from it. A user !important beats inline. */
-#urlbar {
+   urlbar-dropdown mod are both derived from it. A user !important beats inline.
+   Not in a Little Zen window that is only an address bar (a quick search):
+   Zen sizes that window to the whole #urlbar, suggestions included, so the
+   bar must be free to grow — the input row below stays slim there too. */
+:root:not([zen-little-window-urlbar-only]) #urlbar {
   --urlbar-height: 30px !important;
   height: 30px !important;
   min-height: 30px !important;
