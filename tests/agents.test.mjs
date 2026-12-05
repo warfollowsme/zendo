@@ -23,6 +23,7 @@ globalThis.Services = {
 };
 
 const { AnthropicAgent, OpenAIAgent, CompatibleAgent, models } = await import("../profile/chrome/resources/kit-ai/api.sys.mjs");
+const { account, logout } = await import("../profile/chrome/resources/kit-ai/chatgpt.sys.mjs");
 
 // ---------------------------------------------------------------- scripted server
 
@@ -31,6 +32,33 @@ function deferred() {
   let resolve;
   const promise = new Promise(r => (resolve = r));
   return { promise, resolve };
+}
+
+// A window opening during sign-out can still hold an older login lookup.
+{
+  const savedLogins = Services.logins;
+  const lookup = deferred();
+  const login = { password: JSON.stringify({ email: "saved@example.test" }) };
+  let first = true;
+  Services.logins = {
+    searchLoginsAsync() {
+      if (first) {
+        first = false;
+        return lookup.promise;
+      }
+      return Promise.resolve([login]);
+    },
+    async removeLoginAsync() {},
+  };
+  try {
+    const pending = account();
+    await logout();
+    lookup.resolve([login]);
+    assert.equal(await pending, null);
+    assert.equal(await account(), null);
+  } finally {
+    Services.logins = savedLogins;
+  }
 }
 
 // replies: what each request gets, in order — { events, hang } (a stream of

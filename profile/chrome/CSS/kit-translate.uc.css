@@ -1,6 +1,18 @@
 /* AI translator (JS/kit-translate.uc.js): the address bar button and the
    panels for a page and for selected text. */
 
+/* Firefox still manages its own hidden attributes, including on pages where
+   it does not offer translation. */
+:root[kit-translate-ai] :is(
+  #translations-button,
+  #context-translate-selection,
+  #appMenu-translate-button,
+  #full-page-translations-panel,
+  #select-translations-panel
+) {
+  display: none !important;
+}
+
 /* ---- the button: Firefox's own translate button, as it looks in Zen.
    Copied from Firefox (browser/themes/shared/urlbar.css, #translations-button)
    with our ids, and Zen's icon (zen-icons/icons.css). While translating, the

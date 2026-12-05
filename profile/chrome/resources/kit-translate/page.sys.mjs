@@ -1663,8 +1663,12 @@ export function pageScript(env) {
       }
     }
   });
-  env.listen("KitTranslate:Restore", () => {
-    const doc = win()?.document;
+  env.listen("KitTranslate:Restore", ({ innerWindowId } = {}) => {
+    const w = win();
+    if (innerWindowId && innerWindowId !== w?.windowGlobalChild?.innerWindowId) {
+      return;
+    }
+    const doc = w?.document;
     const p = doc && pages.get(doc);
     if (p) {
       stop(p);

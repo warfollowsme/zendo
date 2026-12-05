@@ -48,15 +48,13 @@ user_pref("zen.urlbar.behavior", "normal");
 // user_pref("kit.ai.voice-allow", "sí, vale");
 // user_pref("kit.ai.voice-deny", "no, cancelar");
 
-// ---- Translation: the AI translator (JS/kit-translate.uc.js) instead of Firefox's own ----
+// ---- Translation: Firefox or the AI translator (JS/kit-translate.uc.js) ----
 
-// Firefox's own translator off (default true): its address bar button, the
-// offer to translate a page and "Translate Selection" in the page menu. The AI
-// translator's button and menu item take their place and use the assistant's
-// connection. To have Firefox's translator as well, set both to true in the
-// personal user.js.
-user_pref("browser.translations.enable", false);
-user_pref("browser.translations.select.enable", false);
+// Firefox's translator for private windows and when the assistant has no connection.
+// Set these explicitly to restore the values saved as false by older Zendo builds.
+user_pref("browser.translations.enable", true); // full-page translation
+user_pref("browser.translations.select.enable", true); // Translate Selection
+// Zendo suppresses Firefox's translation offer in windows using AI translation.
 // The language to translate into. Chosen in the translate panel; until then
 // the system's.
 // user_pref("kit.translate.to", "en");

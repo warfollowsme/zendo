@@ -51,6 +51,9 @@ async function loadAuth() {
     return cachedAuth;
   }
   const logins = await Services.logins.searchLoginsAsync({ origin: LOGIN_ORIGIN, httpRealm: LOGIN_REALM });
+  if (cachedAuth !== undefined) {
+    return cachedAuth; // another window may have signed in or out while the read was pending
+  }
   try {
     cachedAuth = logins.length ? JSON.parse(logins[0].password) : null;
   } catch (e) {

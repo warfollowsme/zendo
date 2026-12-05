@@ -210,10 +210,22 @@ export function providerName(provider) {
 }
 
 // The connections the assistant panel has: [provider], in ORDER.
-export async function connectedProviders() {
+export async function connectedProviders({ background = false } = {}) {
   const found = [];
   if (Services.prefs.getStringPref("kit.ai.claude-connected", "")) {
     found.push("claude");
+  }
+  if (background) {
+    // Login searches decrypt credentials and can open a primary password prompt.
+    try {
+      await Services.logins.initializationPromise;
+      if (!Services.logins.isLoggedIn) {
+        return found;
+      }
+    } catch (e) {
+      console.error("kit-translate: password manager unavailable", e);
+      return found;
+    }
   }
   try {
     if (await chatgptAccount()) {
@@ -385,6 +397,9 @@ export async function complete({ win, provider, model, instructions, input, onTe
 async function claudeComplete({ model, instructions, input, onText, signal }) {
   const { KitAI } = ChromeUtils.importESModule("chrome://userscripts/content/kit-ai.sys.mjs");
   const command = await KitAI.findClaude();
+  if (signal?.aborted) {
+    throw abortError();
+  }
   if (!command) {
     throw new Error("Claude Code (the claude command) was not found. Install it or set the path in about:config → kit.ai.claude-path");
   }
@@ -414,6 +429,10 @@ async function claudeComplete({ model, instructions, input, onText, signal }) {
     stderr: "pipe",
   });
   const kill = () => proc.kill();
+  if (signal?.aborted) {
+    await kill();
+    throw abortError();
+  }
   signal?.addEventListener("abort", kill, { once: true });
   let stderr = "";
   const readStderr = (async () => {

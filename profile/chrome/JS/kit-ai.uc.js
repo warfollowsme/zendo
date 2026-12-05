@@ -958,6 +958,7 @@ After editing run bin/check, then commit: in the base git add … && git commit 
     return CLAUDE_MODELS.map(m => ({ id: m.id, name: prettyModel(resolved[m.id] || m.known) }));
   }
   const PREF_CLAUDE = "kit.ai.claude-connected"; // Claude Code account email; empty — not connected
+  const CONNECTIONS_CHANGED = "kit-ai:connections-changed";
 
   // ---- chat history: <profile>/kit-ai-chats/<id>.json + index.json
 
@@ -1697,6 +1698,7 @@ After editing run bin/check, then commit: in the base git add … && git commit 
     }
 
     async connectedTo(provider) {
+      Services.obs.notifyObservers(null, CONNECTIONS_CHANGED);
       await this.refreshAccounts();
       await this.selectProvider(provider);
       this.showView("chat");
@@ -1719,6 +1721,7 @@ After editing run bin/check, then commit: in the base git add … && git commit 
     }
 
     async disconnect(provider) {
+      let disconnected = null;
       try {
         if (provider === "chatgpt") {
           await this.chatgpt().logout();
@@ -1727,9 +1730,11 @@ After editing run bin/check, then commit: in the base git add … && git commit 
         } else {
           await this.api().removeKey(provider);
         }
+        disconnected = provider;
       } catch (e) {
         this.error(e.message || String(e));
       }
+      Services.obs.notifyObservers(null, CONNECTIONS_CHANGED, disconnected);
       if (provider === this.provider) {
         await this.newChat();
       }

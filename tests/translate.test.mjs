@@ -28,6 +28,7 @@ globalThis.Services = {
   uuid: { generateUUID: () => ({ toString: () => "{00000000-0000-0000-0000-000000000000}" }) },
   locale: { appLocaleAsBCP47: "en-US" },
 };
+const subprocess = (globalThis.Subprocess = {});
 
 const t = await import("../profile/chrome/resources/kit-translate/engine.sys.mjs");
 
@@ -40,6 +41,27 @@ async function check(name, fn) {
     console.error(`✗ ${name}\n  ${String(e.stack || e.message).split("\n").join("\n  ")}`);
   }
 }
+
+await check("background provider checks leave a locked password manager alone", async () => {
+  const logins = Services.logins;
+  let loginChecks = 0;
+  Services.logins = {
+    isLoggedIn: false,
+    searchLoginsAsync: async () => {
+      loginChecks++;
+      return [];
+    },
+  };
+  try {
+    assert.deepEqual(await t.connectedProviders({ background: true }), []);
+    prefs["kit.ai.claude-connected"] = "signed in";
+    assert.deepEqual(await t.connectedProviders({ background: true }), ["claude"]);
+    assert.equal(loginChecks, 0);
+  } finally {
+    delete prefs["kit.ai.claude-connected"];
+    Services.logins = logins;
+  }
+});
 
 await check("automatic choice requires a saved and connected provider", async () => {
   const savedOnly = { savedOnly: true };
@@ -57,7 +79,32 @@ await check("automatic choice requires a saved and connected provider", async ()
   }
 });
 
-function windowFixture() {
+const CONNECTIONS_CHANGED = "kit-ai:connections-changed";
+const LOGINS_UNLOCKED = "passwordmgr-crypto-login";
+
+function observerBus() {
+  const topics = new Map();
+  return {
+    addObserver(observer, topic) {
+      if (!topics.has(topic)) {
+        topics.set(topic, new Set());
+      }
+      topics.get(topic).add(observer);
+    },
+    removeObserver(observer, topic) {
+      assert.equal(topics.get(topic)?.delete(observer), true);
+    },
+    notifyObservers(subject, topic, data = null) {
+      for (const observer of topics.get(topic) ?? []) {
+        observer(subject, topic, data);
+      }
+    },
+    count: topic => topics.get(topic)?.size ?? 0,
+  };
+}
+
+function windowFixture({ observers = observerBus(), privateWindow = false, littleWindow = false,
+  connectedProviders = async () => ["compatible", "claude"] } = {}) {
   const listeners = new Map();
   const sent = [];
   const browser = {
@@ -70,7 +117,7 @@ function windowFixture() {
     ...t,
     alwaysLanguages: () => [],
     defaultTarget: () => "ru",
-    connectedProviders: async () => ["compatible", "claude"],
+    connectedProviders,
     currentChoice: async (_win, _connected, options) => {
       choiceCalls.push(options);
       return null;
@@ -80,15 +127,48 @@ function windowFixture() {
   const control = () => ({
     value: "", classList: { toggle() {} }, append() {}, replaceChildren() {},
   });
+  const windowEvents = new Map();
+  const elements = new Map();
+  const node = () => {
+    const attributes = new Set();
+    const events = new Map();
+    return {
+      ...control(),
+      hasAttribute: name => attributes.has(name),
+      setAttribute: name => attributes.add(name),
+      toggleAttribute: (name, value) => value ? attributes.add(name) : attributes.delete(name),
+      append(...children) {
+        for (const child of children) {
+          if (child.id) {
+            elements.set(child.id, child);
+          }
+        }
+      },
+      addEventListener: (type, listener) => events.set(type, listener),
+      emit: (type, event) => events.get(type)?.(event),
+      hidePopup() { this.state = "closed"; },
+    };
+  };
+  for (const id of ["page-action-buttons", "contentAreaContextMenu", "translations-button",
+    "context-translate-selection", "full-page-translations-panel"]) {
+    elements.set(id, node());
+  }
+  const root = node();
+  root.toggleAttribute("zen-little-window", littleWindow);
+  const window = {
+    gBrowser: {}, messageManager: { addMessageListener: (name, fn) => listeners.set(name, fn) },
+    addEventListener: (type, listener) => windowEvents.set(type, listener),
+  };
   const context = {
-    window: { gBrowser: {}, messageManager: { addMessageListener: (name, fn) => listeners.set(name, fn) } },
-    gBrowser: { selectedBrowser: browser, addTabsProgressListener() {}, tabContainer: { addEventListener() {} } },
+    window,
+    gBrowser: { selectedBrowser: browser, tabs: [{ linkedBrowser: browser }], addTabsProgressListener() {}, tabContainer: { addEventListener() {} } },
     gBrowserInit: { delayedStartupFinished: false },
-    document: { getElementById: () => null, createElementNS: control },
-    Services: { ...globalThis.Services, obs: { addObserver() {} } },
+    gContextMenu: { isTextSelected: true, selectionInfo: { fullText: "Translate this selection" } },
+    document: { documentElement: root, getElementById: id => elements.get(id), createElementNS: node, createXULElement: node },
+    Services: { ...globalThis.Services, obs: observers },
     ChromeUtils: { importESModule: spec => {
       if (spec.includes("PrivateBrowsingUtils")) {
-        return { PrivateBrowsingUtils: { isWindowPrivate: () => false } };
+        return { PrivateBrowsingUtils: { isWindowPrivate: () => privateWindow } };
       }
       if (spec.includes("LanguageDetector")) {
         return { LanguageDetector: { detectLanguage: async () => ({ confident: true, language: "en" }) } };
@@ -110,6 +190,14 @@ function windowFixture() {
   })();`), context);
   return {
     browser, engine, sent, choiceCalls,
+    root, elements,
+    startup: () => observers.notifyObservers(window, "browser-delayed-startup-finished"),
+    moveToBackground() {
+      const foreground = { currentURI: { scheme: "about" } };
+      context.gBrowser.tabs.push({ linkedBrowser: foreground });
+      context.gBrowser.selectedBrowser = foreground;
+    },
+    emit: (type, event) => windowEvents.get(type)?.(event),
     start: options => context.start(browser, { to: "ru", from: "en", ...options }),
     state: () => context.state(browser),
     showPanel() {
@@ -129,6 +217,101 @@ function windowFixture() {
     batch: data => listeners.get("KitTranslate:Batch")({ target: browser, data }),
   };
 }
+
+await check("provider changes switch the translator in open regular and Little Zen windows", async () => {
+  const observers = observerBus();
+  let providers = [];
+  const connectedProviders = async options => {
+    assert.equal(options?.background, true);
+    return providers;
+  };
+  const windows = [false, true].map(littleWindow => windowFixture({ observers, littleWindow, connectedProviders }));
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+  const changed = () => observers.notifyObservers(null, CONNECTIONS_CHANGED);
+  const verify = useAI => {
+    for (const { root, elements, emit } of windows) {
+      const menu = elements.get("contentAreaContextMenu");
+      menu.emit("popupshowing", { target: menu });
+      assert.equal(root.hasAttribute("kit-translate-ai"), useAI);
+      assert.equal(elements.get("kit-translate-button").hidden, !useAI);
+      assert.equal(elements.get("kit-translate-selection").hidden, !useAI);
+      let blocked = false;
+      emit("TranslationsParent:OfferTranslation", { stopPropagation() { blocked = true; } });
+      assert.equal(blocked, useAI);
+      // Firefox remains responsible for its own hidden attributes.
+      assert.equal(elements.get("translations-button").hidden, true);
+      assert.equal(elements.get("context-translate-selection").hidden, false);
+    }
+  };
+  for (const f of windows) {
+    f.elements.get("translations-button").hidden = true;
+    f.elements.get("context-translate-selection").hidden = false;
+    f.elements.get("full-page-translations-panel").state = "open";
+    f.startup();
+  }
+  verify(false);
+  await settled();
+  providers = ["claude", "openai"];
+  changed();
+  await settled();
+  verify(true);
+  for (const f of windows) {
+    assert.equal(f.elements.get("full-page-translations-panel").state, "closed");
+  }
+  providers = ["openai"];
+  changed();
+  await settled();
+  verify(true);
+  providers = [];
+  changed();
+  await settled();
+  verify(false);
+  providers = ["openai"];
+  observers.notifyObservers(null, LOGINS_UNLOCKED);
+  await settled();
+  verify(true);
+  for (const f of windows) {
+    f.emit("unload");
+  }
+  assert.equal(observers.count(CONNECTIONS_CHANGED), 0);
+  assert.equal(observers.count(LOGINS_UNLOCKED), 0);
+});
+
+await check("startup uses Firefox pending a provider check and ignores stale results", async () => {
+  const observers = observerBus();
+  const checks = [];
+  const f = windowFixture({ observers, connectedProviders: () => new Promise(resolve => checks.push(resolve)) });
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+  f.startup();
+  assert.equal(f.elements.get("kit-translate-button").hidden, true);
+  assert.equal(f.root.hasAttribute("kit-translate-ai"), false);
+  checks.shift()(["claude"]);
+  await settled();
+  assert.equal(f.root.hasAttribute("kit-translate-ai"), true);
+  observers.notifyObservers(null, CONNECTIONS_CHANGED);
+  observers.notifyObservers(null, CONNECTIONS_CHANGED);
+  checks.pop()([]);
+  await settled();
+  checks.pop()(["claude"]);
+  await settled();
+  assert.equal(f.root.hasAttribute("kit-translate-ai"), false);
+  assert.equal(f.elements.get("kit-translate-button").hidden, true);
+});
+
+await check("private windows leave Firefox's translator to Firefox", () => {
+  const observers = observerBus();
+  let providerChecks = 0;
+  const f = windowFixture({ observers, privateWindow: true, connectedProviders: async () => {
+    providerChecks++;
+    return ["claude"];
+  } });
+  f.startup();
+  assert.equal(f.elements.has("kit-translate-button"), false);
+  assert.equal(f.elements.has("kit-translate-selection"), false);
+  assert.equal(f.root.hasAttribute("kit-translate-ai"), false);
+  assert.equal(observers.count(CONNECTIONS_CHANGED), 0);
+  assert.equal(providerChecks, 0);
+});
 
 await check("a start waiting for a model cannot cross a navigation or same-URL reload", async () => {
   for (const uri of ["file:///new.md", "https://test.invalid/"]) {
@@ -212,6 +395,44 @@ await check("batches keep the start's model and ignore an old document", async (
   f.browser.innerWindowID++;
   await f.batch({ ...start, id: 2, segments: ["Stale text."] });
   assert.deepEqual(choices, [{ provider: "compatible", model: "local:model" }]);
+});
+
+await check("an aborted Claude launch kills the process before writing page text", async () => {
+  const controller = new AbortController();
+  let starting;
+  const started = new Promise(resolve => { starting = resolve; });
+  let launched;
+  const launch = new Promise(resolve => { launched = resolve; });
+  let writes = 0;
+  let kills = 0;
+  globalThis.ChromeUtils = { importESModule: () => ({
+    KitAI: { findClaude: async () => "/test/claude", searchPath: () => "/test" },
+  }) };
+  globalThis.PathUtils = { tempDir: "/test" };
+  subprocess.call = () => {
+    starting();
+    return launch;
+  };
+  try {
+    const request = t.complete({ provider: "claude", model: "haiku", instructions: "", input: "Page text.",
+      signal: controller.signal });
+    await started;
+    controller.abort();
+    launched({
+      kill: () => { kills++; },
+      stdin: { write: () => { writes++; }, close() {} },
+      stdout: { read: async () => null },
+      stderr: { read: async () => null },
+      wait: async () => ({ exitCode: 0 }),
+    });
+    await assert.rejects(request, { name: "AbortError" });
+    assert.equal(writes, 0);
+    assert.equal(kills, 1);
+  } finally {
+    delete subprocess.call;
+    delete globalThis.ChromeUtils;
+    delete globalThis.PathUtils;
+  }
 });
 
 // A provider that streams a reply, given as text pieces, in its own format.
@@ -674,6 +895,79 @@ function pageFixture() {
     },
   };
 }
+
+await check("disconnect blocks new page batches and restores translated tabs in every window", async () => {
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+  for (const remaining of [[], ["compatible"]]) {
+    const observers = observerBus();
+    let providers = ["claude", ...remaining];
+    let finishRefresh;
+    let refresh = null;
+    const connectedProviders = async () => refresh ?? providers;
+    const windows = [];
+    for (const littleWindow of [false, true]) {
+      const f = windowFixture({ observers, littleWindow, connectedProviders });
+      f.startup();
+      await settled();
+      assert.equal(f.sent.shift()[0], "KitTranslate:Probe");
+      await f.start({ manual: true, shownModel: "claude:haiku" });
+      const [startMessage, start] = f.sent.shift();
+      assert.equal(startMessage, "KitTranslate:Start");
+
+      const frame = pageFixture();
+      const style = { display: "block", whiteSpace: "normal" };
+      const first = frame.element("p", style, frame.text("Original first paragraph."));
+      const later = frame.element("p", style, frame.text("Original later paragraph."));
+      frame.mount(first, later);
+      frame.send("Start", start);
+      frame.intersect(first);
+      const [batch] = frame.batches();
+      const calls = [];
+      f.engine.translateSegments = async ({ segments, signal, onSegment }) => {
+        calls.push({ segments, signal });
+        onSegment(0, "Translated paragraph.");
+        if (calls.length === 1) {
+          await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }));
+        }
+        return [];
+      };
+      const inFlight = f.batch(batch);
+      const [resultMessage, result] = f.sent.shift();
+      assert.equal(resultMessage, "KitTranslate:Result");
+      frame.send("Result", result);
+      assert.equal(first.textContent, "Translated paragraph.");
+      frame.send("Restore", { innerWindowId: start.innerWindowId + 1 });
+      assert.equal(first.textContent, "Translated paragraph.", "another document's restore was applied");
+      if (!littleWindow) {
+        f.moveToBackground();
+      }
+      windows.push({ f, frame, first, later, calls, inFlight });
+    }
+
+    providers = remaining;
+    refresh = new Promise(resolve => { finishRefresh = resolve; });
+    observers.notifyObservers(null, CONNECTIONS_CHANGED, "claude");
+    for (const { f, frame, first, later, calls } of windows) {
+      frame.intersect(later); // scroll before the frame receives Restore
+      assert.equal(frame.batches().length, 2);
+      await f.batch(frame.batches()[1]);
+      assert.equal(calls.length, 1, "the disconnected provider received a later batch");
+      assert.equal(calls[0].signal.aborted, true);
+      const [restoreMessage, restore] = f.sent.shift();
+      assert.equal(restoreMessage, "KitTranslate:Restore");
+      frame.send("Restore", restore);
+      assert.equal(first.textContent, "Original first paragraph.");
+      assert.equal(later.textContent, "Original later paragraph.");
+      assert.equal(f.sent.length, 0, "a canceled request sent a late reply");
+    }
+    finishRefresh(providers);
+    await settled();
+    for (const { f, inFlight } of windows) {
+      await inFlight;
+      assert.equal(f.root.hasAttribute("kit-translate-ai"), remaining.length > 0);
+    }
+  }
+});
 
 await check("a frame rejects a stale start and requires a manual start for a local file", () => {
   const f = pageFixture();

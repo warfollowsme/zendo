@@ -3,8 +3,8 @@
 // @description    Translates pages and selected text through the AI assistant's connection (ChatGPT, Claude Code or an API key): a button in the address bar and "Translate Selection" in the page menu
 // ==/UserScript==
 
-// Takes the place of Firefox's own translator, which user.js turns off. The
-// window part: the address bar button and its panel, the menu item and its
+// Takes the place of Firefox's translator in windows with an AI connection.
+// The window part: the address bar button and its panel, the menu item and its
 // panel, and the requests to the model. The page part (finding the text,
 // putting the translation in, the original back) runs in the tab:
 // resources/kit-translate/page.sys.mjs, loaded by JS/kit-translate.sys.mjs.
@@ -21,6 +21,11 @@
   const HTML = "http://www.w3.org/1999/xhtml";
   const engine = () => ChromeUtils.importESModule("chrome://userchrome/content/kit-translate/engine.sys.mjs");
   const SELECTION_LIMIT = 10000; // characters of selected text sent at most
+  const CONNECTIONS_CHANGED = "kit-ai:connections-changed";
+  const LOGINS_UNLOCKED = "passwordmgr-crypto-login";
+  const root = document.documentElement;
+  const AI_ATTR = "kit-translate-ai";
+  const usesAI = () => root.hasAttribute(AI_ATTR);
 
   function el(tag, cls, text) {
     const node = document.createElementNS(HTML, tag);
@@ -119,6 +124,18 @@
     if (data.panel && s.resampled?.id === data.panel) {
       s.resampled.finish();
     }
+    // A translated document can come back from the back-forward cache or another window.
+    if (data.state?.active && s.translation?.innerWindowId !== innerWindowId) {
+      const { model } = data.state;
+      const choice = t.modelChoice(model);
+      if (choice) {
+        s.translation = { innerWindowId, model, provider: choice.provider };
+        if (availableProviders && !availableProviders.has(choice.provider)) {
+          showOriginal(browser);
+          return;
+        }
+      }
+    }
     const always = t.alwaysLanguages();
     const auto = isWeb(browser) && !data.panel && !s.active && (s.sticky || always.length);
     if (auto) {
@@ -157,18 +174,29 @@
     if (!innerWindowId || innerWindowId !== browser.innerWindowID) {
       return;
     }
+    if (!availableProviders) {
+      await checkedProviders();
+      if (innerWindowId !== browser.innerWindowID) {
+        return;
+      }
+    }
     const s = state(browser);
+    if (s.translation?.innerWindowId === innerWindowId && s.translation.model !== model) {
+      return;
+    }
+    const t = engine();
+    const choice = t.modelChoice(model);
+    if (!choice || !availableProviders?.has(choice.provider)) {
+      showOriginal(browser);
+      return;
+    }
+    s.translation = { innerWindowId, model, provider: choice.provider };
     const controller = new AbortController();
     s.controllers.add(controller);
     let missing = [];
     let error = "";
     try {
-      const t = engine();
       // Use the choice sent at Start, even if the person has since changed the model.
-      const choice = t.modelChoice(model);
-      if (!choice) {
-        throw new Error("no AI is connected — connect one in the assistant panel");
-      }
       missing = await t.translateSegments({
         win: window,
         choice,
@@ -211,20 +239,15 @@
     }
     const t = engine();
     const s = state(browser);
-    let choice;
-    if (manual) {
-      choice = t.modelChoice(shownModel ?? "");
-      if (!choice?.model || !(await t.connectedProviders()).includes(choice.provider)) {
-        choice = null;
-      }
-    } else {
-      choice = await t.currentChoice(window, undefined, { savedOnly: true });
-    }
+    const providers = await checkedProviders();
+    const choice = manual
+      ? t.modelChoice(shownModel ?? "")
+      : await t.currentChoice(window, providers, { savedOnly: true });
     // A reload can replace the document while keeping the same URL.
     if (innerWindowId !== browser.innerWindowID) {
       return;
     }
-    if (!choice) {
+    if (!choice?.model || !availableProviders?.has(choice.provider)) {
       s.error = manual ? "the model shown is no longer available. Choose a connected model" :
         "choose a connected model in the translation panel";
       updateButton();
@@ -234,10 +257,11 @@
       return;
     }
     const model = `${choice.provider}:${choice.model}`;
-    if (s.active && (s.to !== to || s.model !== model)) {
+    if (s.translation && (s.to !== to || s.translation.model !== model)) {
       abort(browser); // the tab starts over from the original
     }
     Object.assign(s, { model, to, from, error: "" });
+    s.translation = { innerWindowId, model, provider: choice.provider };
     if (manual) {
       // The first manual translation can accept the default shown in the panel.
       // A one-off fallback leaves an existing automatic choice in place.
@@ -256,7 +280,9 @@
     const s = state(browser);
     s.sticky = null;
     abort(browser);
-    send(browser, "KitTranslate:Restore", {});
+    const innerWindowId = browser.innerWindowID;
+    s.translation = { innerWindowId, model: null };
+    send(browser, "KitTranslate:Restore", { innerWindowId });
   }
 
   const mm = window.messageManager;
@@ -272,6 +298,7 @@
       const s = tabs.get(browser);
       if (s) {
         abort(browser); // the batches were for the page that is gone
+        s.translation = null;
         Object.assign(s, { active: false, busy: false, error: "", innerWindowId: null, sample: null, lang: "", detected: false, hasText: false });
       }
       // the button follows the address even before the page answers (or if it never does)
@@ -289,6 +316,7 @@
     }
     updateButton();
   });
+  gBrowser.tabContainer.addEventListener("TabClose", event => abort(event.target.linkedBrowser));
 
   // ---------------------------------------------------------------- the address bar button
 
@@ -346,7 +374,7 @@
     const s = tabs.get(browser);
     // web pages and pages opened from disk; not about:, view-source: and the like
     const web = /^(https?|file)$/.test(browser.currentURI?.scheme || "");
-    button.hidden = !web;
+    button.hidden = !usesAI() || !web;
     // like Firefox's: arrows while translating, the language once it is done
     const busy = !!(s?.active && s.busy);
     button.toggleAttribute("translated", !!s?.active);
@@ -524,8 +552,8 @@
       await resample(browser, s);
     }
     await detect(s);
-    if (ticket !== opening || browser !== gBrowser.selectedBrowser || innerWindowId !== browser.innerWindowID) {
-      return; // another click, tab or page meanwhile
+    if (!usesAI() || ticket !== opening || browser !== gBrowser.selectedBrowser || innerWindowId !== browser.innerWindowID) {
+      return;
     }
     panelBrowser = browser;
     panelInnerWindowId = innerWindowId;
@@ -544,6 +572,9 @@
   }
 
   function togglePanel() {
+    if (!usesAI()) {
+      return;
+    }
     if (panel?.state === "open" || panel?.state === "showing") {
       panel.hidePopup();
     } else {
@@ -623,6 +654,7 @@
   async function translateSelection() {
     sel.controller?.abort();
     const controller = (sel.controller = new AbortController());
+    sel.provider = null;
     const t = engine();
     sel.copy.textContent = "Copy";
     sel.copy.disabled = true;
@@ -630,10 +662,14 @@
     sel.result.toggleAttribute("busy", true);
     sel.result.textContent = "";
     try {
-      const choice = await t.currentChoice(window);
-      if (!choice) {
+      const choice = await t.currentChoice(window, await checkedProviders());
+      if (controller.signal.aborted) {
+        return;
+      }
+      if (!choice || !availableProviders?.has(choice.provider)) {
         throw new Error("No AI is connected — connect ChatGPT, Claude or an API key in the assistant panel.");
       }
+      sel.provider = choice.provider;
       sel.model.textContent = `${t.providerName(choice.provider)} · ${choice.model}`;
       const text = await t.translateText({
         win: window,
@@ -654,6 +690,7 @@
       }
     } finally {
       if (sel.controller === controller) {
+        sel.provider = null;
         sel.result.toggleAttribute("busy", false);
       }
     }
@@ -690,6 +727,11 @@
       if (event.target !== menu) {
         return;
       }
+      pending = null;
+      item.hidden = true;
+      if (!usesAI()) {
+        return;
+      }
       const text = (gContextMenu?.isTextSelected && (gContextMenu.selectionInfo?.fullText || gContextMenu.contentData?.selectionInfo?.fullText)) || "";
       item.hidden = !text.trim();
       if (item.hidden) {
@@ -707,7 +749,7 @@
       };
     });
     item.addEventListener("command", () => {
-      if (pending) {
+      if (usesAI() && pending) {
         openSelectionPanel(pending.text, pending.x, pending.y);
       }
     });
@@ -715,16 +757,109 @@
 
   // ----------------------------------------------------------------
 
+  let connectionRevision = 0;
+  let providerCheck;
+  let availableProviders;
+
+  async function checkedProviders() {
+    let pending;
+    do {
+      pending = providerCheck ??= refreshTranslator();
+      await pending;
+    } while (pending !== providerCheck);
+    return [...(availableProviders ?? [])];
+  }
+
+  function restoreUnavailableTranslations(isAvailable) {
+    for (const { linkedBrowser: browser } of gBrowser.tabs) {
+      const translation = tabs.get(browser)?.translation;
+      if (translation?.provider && translation.innerWindowId === browser.innerWindowID && !isAvailable(translation.provider)) {
+        showOriginal(browser);
+      }
+    }
+    if (sel.provider && !isAvailable(sel.provider)) {
+      sel.controller?.abort();
+      selectionPanel?.hidePopup();
+    }
+  }
+
+  function onConnectionsChanged(_subject, topic, disconnected) {
+    if (topic === CONNECTIONS_CHANGED && disconnected) {
+      // Revoke immediately. A credentials check may still be pending when the next batch arrives.
+      availableProviders?.delete(disconnected);
+      restoreUnavailableTranslations(provider => provider !== disconnected);
+    }
+    providerCheck = refreshTranslator();
+  }
+
+  async function refreshTranslator() {
+    const revision = ++connectionRevision;
+    let providers = [];
+    try {
+      providers = await engine().connectedProviders({ background: true });
+    } catch (e) {
+      console.error("kit-translate: checking connections", e);
+    }
+    if (revision !== connectionRevision) {
+      return;
+    }
+    availableProviders = new Set(providers);
+    restoreUnavailableTranslations(provider => availableProviders.has(provider));
+    const useAI = availableProviders.size > 0;
+    if (useAI === usesAI()) {
+      return;
+    }
+    const popups = useAI
+      ? ["full-page-translations-panel", "select-translations-panel"]
+      : ["kit-translate-panel", "kit-translate-selection-panel"];
+    // Close any UI that belonged to the previous translator before its anchor disappears.
+    for (const id of [...popups, "contentAreaContextMenu"]) {
+      const popup = document.getElementById(id);
+      if (popup?.state === "open" || popup?.state === "showing") {
+        popup.hidePopup();
+      }
+    }
+    if (!useAI) {
+      opening++;
+      const item = document.getElementById("kit-translate-selection");
+      if (item) {
+        item.hidden = true;
+      }
+    }
+    root.toggleAttribute(AI_ATTR, useAI);
+    updateButton();
+  }
+
   function init() {
     try {
       createButton();
       addMenuItem();
       send(gBrowser.selectedBrowser, "KitTranslate:Probe", {});
       updateButton();
+      // Firefox dispatches this before opening its panel at the address bar button.
+      window.addEventListener("TranslationsParent:OfferTranslation", event => {
+        if (usesAI()) {
+          event.stopPropagation();
+        }
+      }, true);
+      providerCheck ??= refreshTranslator();
     } catch (e) {
       console.error("kit-translate:", e);
     }
   }
+
+  Services.obs.addObserver(onConnectionsChanged, CONNECTIONS_CHANGED);
+  Services.obs.addObserver(onConnectionsChanged, LOGINS_UNLOCKED);
+  window.addEventListener("unload", () => {
+    connectionRevision++;
+    availableProviders = new Set();
+    for (const { linkedBrowser: browser } of gBrowser.tabs) {
+      abort(browser);
+    }
+    sel.controller?.abort();
+    Services.obs.removeObserver(onConnectionsChanged, LOGINS_UNLOCKED);
+    Services.obs.removeObserver(onConnectionsChanged, CONNECTIONS_CHANGED);
+  }, { once: true });
 
   if (gBrowserInit.delayedStartupFinished) {
     init();

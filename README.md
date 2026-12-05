@@ -52,8 +52,8 @@ Platform notes, AppImage, Flatpak and removal — in
 - **Scripts:** links that a site opens in a new tab open in a split to the
   right of the page (preview only via the "Open Link in Glance" item; turn off
   with `kit.links.split = false`), the layout with toolbars and side panels,
-  the AI assistant, the [AI translator](#ai-translator) in place of Firefox's
-  own, site name in the address bar, minimalist folder icons,
+  the AI assistant, the [AI translator](#ai-translator) with Firefox translation
+  as a fallback, site name in the address bar, minimalist folder icons,
   "Copy as Markdown" in the tab menu, Markdown files (`.md`) opened in a tab
   shown formatted (the **Source** button shows the text), `ipfs://` and
   `ipns://` links through a gateway (`kit.ipfs.gateway`, inbrowser.link by
@@ -101,11 +101,12 @@ practice:
   and the server itself asks for your yes before a tool that acts — whatever
   Claude Code was set to allow. With ChatGPT and API keys, the browser sends
   the model requests itself.
-- **The translator sends a page's text to the connected AI service** when you
-  translate it (Firefox's own translator works offline). Never from a private
-  window. Web pages can translate on their own in a tab where you translated
-  a page, or in a language you ticked "Always translate". Automatic translation
-  uses your saved model and stops if its connection is unavailable.
+- **AI translation sends the text you translate to the connected AI service.**
+  Private windows and windows without an AI connection use Firefox's on-device
+  translator. In regular windows, Zendo's AI translator can also translate
+  web pages automatically in a tab where you translated a page or for a language
+  you marked **Always translate**. It uses your saved model and pauses when
+  that connection is unavailable.
 
 Only enable scripts written by you or the assistant, and read them first.
 
@@ -357,14 +358,26 @@ means default:
 
 ## AI translator
 
-Firefox's own translator is turned off (`user.js`); the translate button in the
-address bar and **Translate Selection** in the page menu translate with the
-assistant's connection instead — ChatGPT, Claude Code or an API key. The button
-is on web pages and files opened from disk. Its panel guesses the page's
-language when you open it (change it if the guess is wrong), picks the language
-to translate into and the model, and **Show original** brings the page back. What
-is on screen is translated first, the rest as you scroll, and new content as it
-appears; links, emphasis and images stay in place inside a translated sentence.
+With ChatGPT, Claude Code or an API key connected, regular windows and Little
+Zen windows use the AI translator for the address bar button and **Translate
+Selection** in the page menu. When no AI is connected, and in all private
+windows, Firefox provides those controls wherever it supports translation.
+Connecting or disconnecting in the assistant updates open windows without a
+restart. Disconnecting a provider stops its AI translations and restores the
+original pages. At startup, Firefox is available while Zendo checks for connections.
+
+Firefox's automatic offers are suppressed while the AI controls are visible.
+Firefox's **Always translate** rules are available under **Manage languages**
+in its translation panel. These rules apply in every window, so Firefox and
+Zendo can both translate a page when it matches both sets of rules. Set
+automatic translation in only one of the two translators. Firefox's standalone
+`about:translations` page remains available.
+
+The AI button is on web pages and files opened from disk. Its panel guesses the
+page's language when you open it (change it if the guess is wrong) and picks the
+language to translate into and the model. **Show original** brings the page back.
+What is on screen is translated first, the rest as you scroll, and new content as
+it appears. Links, emphasis and images stay in place inside a translated sentence.
 When a page displays line breaks within text, the translation keeps them. Long
 runs of that text are translated in pieces, with cuts at paragraph or sentence
 ends where possible. Pieces of the same text share a request when they fit, so
@@ -399,8 +412,8 @@ detector, on the computer.
 - `kit.translate.to` — the language to translate into;
 - `kit.translate.model` — `provider:model`, e.g. `claude:sonnet`;
 - `kit.translate.always` — languages translated when a web page opens;
-- `browser.translations.enable`, `browser.translations.select.enable` — `true`
-  in the personal `user.js` brings Firefox's translator back alongside.
+- `browser.translations.enable` and `browser.translations.select.enable` are
+  enabled in the base `user.js` so Firefox's translator is available for fallback.
 
 </details>
 
